@@ -32,6 +32,9 @@ pub(crate) struct GraphicsState {
     blend: D3D12_BLEND_DESC,
     sample_mask: u32,
     rasterizer: D3D12_RASTERIZER_DESC,
+    /// The title's own depth bias, and whether its depth is 16-bit with stencil.
+    title_bias: i32,
+    d16: bool,
     depth: D3D12_DEPTH_STENCIL_DESC,
     depth_bounds: bool,
     /// Input elements, their names pointing into `names`.
@@ -76,6 +79,8 @@ impl Default for GraphicsState {
                 DepthClipEnable: true.into(),
                 ..Default::default()
             },
+            title_bias: 0,
+            d16: false,
             depth: D3D12_DEPTH_STENCIL_DESC {
                 DepthEnable: true.into(),
                 DepthWriteMask: D3D12_DEPTH_WRITE_MASK_ALL,
@@ -102,7 +107,28 @@ impl Default for GraphicsState {
     }
 }
 
+/// The title's 16-bit depth with stencil, hosted as D24_UNORM_S8_UINT.
+const D16_S8: u32 = 118;
+
+/// The host's bias for a bias of `bias` steps of 16-bit depth: a step is 256 of the 24-bit
+/// depth's, so without it headlight shadows ripple over what casts them
+/// (larp-more-better, GPL-3.0-or-later).
+fn d16_bias(bias: i32) -> i32 {
+    bias.saturating_mul(256)
+}
+
+fn d16_bias_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("LARP_D16_BIAS").ok().as_deref().map(str::trim), Some("0" | "off")))
+}
+
 impl GraphicsState {
+    /// Either the rasterizer or the depth format may come first in the stream.
+    fn scale_bias(&mut self) {
+        self.rasterizer.DepthBias =
+            if self.d16 && d16_bias_on() { d16_bias(self.title_bias) } else { self.title_bias };
+    }
+
     /// Whether this pipeline draws depth-tested color world geometry that is
     /// safe to compile asynchronously on background workers while skipping
     /// draws for 1–2 frames. Depth-only passes (`NumRenderTargets == 0`, e.g.
@@ -211,7 +237,11 @@ impl GraphicsState {
             match kind {
                 8 => self.blend = data.cast::<D3D12_BLEND_DESC>().read_unaligned(),
                 9 => self.sample_mask = data.cast::<u32>().read_unaligned(),
-                10 => self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned(),
+                10 => {
+                    self.rasterizer = data.cast::<D3D12_RASTERIZER_DESC>().read_unaligned();
+                    self.title_bias = self.rasterizer.DepthBias;
+                    self.scale_bias();
+                }
                 11 => {
                     self.depth = data.cast::<D3D12_DEPTH_STENCIL_DESC>().read_unaligned();
                     self.depth_bounds = false;
@@ -274,6 +304,8 @@ impl GraphicsState {
                 16 => {
                     let f = data.cast::<u32>().read_unaligned();
                     self.depth_format = DXGI_FORMAT(crate::resource::pc_format(f) as i32);
+                    self.d16 = f == D16_S8;
+                    self.scale_bias();
                 }
                 17 => self.samples = data.cast::<DXGI_SAMPLE_DESC>().read_unaligned(),
                 _ => return false,
@@ -1119,8 +1151,6 @@ pub(crate) struct HostPipeline {
     built: BuiltPipeline,
     /// Record-time decisions for the final selection of stages and translations.
     pub(crate) indirect: crate::indirect::PipelineFlags,
-    /// The raw reflection form of one of Beer RR's five programs.
-    pub(crate) raw: Option<Box<super::rr_raw::RawSibling>>,
     /// Whether any thread has finished binding the PSO yet ([`FirstBind`]).
     pub(crate) first_bind: FirstBind,
     pub(crate) static_data_params: u64,
@@ -1128,6 +1158,8 @@ pub(crate) struct HostPipeline {
     /// Parallel to built.stages, empty unless sharing or content replay needs it.
     pub(crate) view_uses: Box<[StageViews]>,
     pub(crate) share_inputs: bool,
+    /// The raw reflection sibling of a compute program the translator rewrites ([`super::rawsibling`]).
+    pub(crate) sibling: Option<super::rawsibling::RawSibling>,
 }
 
 /// Index into the finished stage's consumer arrays. They already carry
@@ -1561,47 +1593,10 @@ impl HostPipeline {
             crate::draw::promoted_content_replay_enabled().then_some(static_data_params),
         );
         let indirect = crate::indirect::PipelineFlags::new(&built.stages);
-        let raw = match &built.stages[..] {
-            [stage] if built.compute => super::rr_raw::RawSibling::of(stage, &built.root),
-            _ => None,
-        };
+        let sibling = raw_sibling_for(&built);
         Some(HostPipeline {
-            built, indirect, raw, first_bind: FirstBind::default(), static_data_params, rtas_params, view_uses, share_inputs,
+            built, indirect, first_bind: FirstBind::default(), static_data_params, rtas_params, view_uses, share_inputs, sibling,
         })
-    }
-}
-
-impl HostPipeline {
-    /// The pipeline a dispatch under `token` runs: the raw form while the frame is raw.
-    #[inline]
-    pub(crate) fn bound_pso(&self, token: crate::rrraw::state::Token) -> &ID3D12PipelineState {
-        self.raw.as_ref().and_then(|raw| raw.bound(token)).unwrap_or(&self.pso)
-    }
-
-    pub(crate) fn raw_program(&self) -> Option<u64> {
-        self.raw_programs().next()
-    }
-
-    pub(crate) fn raw_programs(&self) -> impl Iterator<Item = u64> + Clone + '_ {
-        self.stages.iter().filter_map(super::rr_raw::program_of)
-    }
-
-    pub(crate) fn raw_executed(
-        &self,
-        list: &crate::host::HostList,
-        program: u64,
-        token: crate::rrraw::state::Token,
-        boot: Option<crate::rrraw::state::BootFrame>,
-        pso: usize,
-    ) {
-        use crate::rrraw::state::{BootNote, Taint, boot_note, note_bound, taint};
-        let sibling = self.raw.as_ref().and_then(|raw| raw.bound(token)).is_some_and(|raw| raw.as_raw() as usize == pso);
-        match boot {
-            Some(frame) => boot_note(list, frame, BootNote::Dispatch { program, sibling }),
-            None if sibling => note_bound(program, token),
-            None if token.raw => taint(Taint::Refused(crate::rrraw::SIBLING_ABSENT)),
-            None => {}
-        }
     }
 }
 
@@ -3009,6 +3004,7 @@ pub(super) mod tests {
             translated: OnceLock::new(),
             unreplaced: OnceLock::new(),
             quad: OnceLock::new(),
+            rr_raw: OnceLock::new(),
         })
     }
 
@@ -4023,6 +4019,16 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_16_bit_bias_step_is_256_of_the_hosts() {
+        assert_eq!((d16_bias(-4), d16_bias(i32::MAX)), (-1024, i32::MAX));
+        for d16 in [false, true] {
+            let mut g = GraphicsState { title_bias: -4, d16, ..Default::default() };
+            g.scale_bias();
+            assert_eq!(g.rasterizer.DepthBias, if d16 { -1024 } else { -4 });
+        }
+    }
+
+    #[test]
     fn root_key_distinguishes_table_descriptor_counts() {
         let r1 = D3D12_DESCRIPTOR_RANGE1 {
             RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
@@ -4051,4 +4057,90 @@ pub(super) mod tests {
         };
         assert_ne!(k1, k14);
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RawDispatch {
+    Sibling,
+    Absent,
+    Stock,
+}
+
+fn raw_dispatch(token: crate::rrraw::state::Token, sibling_bound: bool) -> RawDispatch {
+    match (sibling_bound, token.raw) {
+        (true, _) => RawDispatch::Sibling,
+        (false, true) => RawDispatch::Absent,
+        (false, false) => RawDispatch::Stock,
+    }
+}
+
+#[cold]
+fn raw_sibling_absent() {
+    crate::rrraw::state::taint(crate::rrraw::state::Taint::Refused(crate::rrraw::SIBLING_ABSENT));
+}
+
+impl HostPipeline {
+    /// Makes the sibling states a frame needs: the boot one if it was deferred, and the
+    /// culling program's for a newly asked `keep` mask.
+    pub(crate) fn prepare_raw_frame(&self) {
+        let (Some(raw), Some(stage)) = (&self.sibling, self.stages.first()) else { return };
+        if raw.deferred {
+            raw.make(stage, &self.root, crate::rrraw::state::boot_keep());
+        }
+        if raw.program() == crate::rrraw::state::CULL
+            && let Some(keep) = crate::rrraw::state::keep_asked()
+        {
+            raw.make(stage, &self.root, keep);
+        }
+    }
+
+    /// Notes what a raw-armed dispatch ran: the sibling, or stock where the token asked for one.
+    pub(crate) fn raw_executed(
+        &self,
+        list: &crate::host::HostList,
+        program: u64,
+        token: crate::rrraw::state::Token,
+        boot: Option<crate::rrraw::state::BootFrame>,
+        pso: usize,
+    ) {
+        let sibling = self
+            .sibling
+            .as_ref()
+            .and_then(|raw| raw.bound(token))
+            .is_some_and(|sibling| sibling.as_raw() as usize == pso);
+        if let Some(frame) = boot {
+            use crate::rrraw::state::{BootNote, boot_note};
+            boot_note(list, frame, BootNote::Dispatch { program, sibling });
+            return;
+        }
+        match raw_dispatch(token, sibling) {
+            RawDispatch::Sibling => crate::rrraw::state::note_bound(program, token),
+            RawDispatch::Absent => raw_sibling_absent(),
+            RawDispatch::Stock => {}
+        }
+    }
+
+    pub(crate) fn raw_program(&self) -> Option<u64> {
+        self.raw_programs().next()
+    }
+
+    pub(crate) fn raw_programs(&self) -> impl Iterator<Item = u64> + Clone + '_ {
+        self.stages.iter().filter_map(|stage| u64::from_str_radix(&stage.shader.hash, 16).ok())
+    }
+}
+
+/// A raw reflection sibling for a one-stage compute pipeline of a program the translator rewrites,
+/// while the module prepares (`LARP_RR_RAW`); none otherwise.
+fn raw_sibling_for(built: &BuiltPipeline) -> Option<super::rawsibling::RawSibling> {
+    if !built.compute || !crate::rrraw::state::preparing() {
+        return None;
+    }
+    let stage = built.stages.first()?;
+    let program = stage.shader.rr_raw_program()?;
+    let device = crate::host::host()?.device.clone();
+    let name = built.stages.first()?.shader.hash.clone();
+    Some(super::rawsibling::RawSibling::new(
+        program, stage, &device, &built.root,
+        Box::new(move |code: &[u8]| format!("{name}-rr-raw-{}", blake3::hash(code))),
+    ))
 }

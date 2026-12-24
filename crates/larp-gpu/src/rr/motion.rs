@@ -9,13 +9,8 @@ use super::{Guides, View, convert, hit, water};
 pub(super) const SOURCE: &str = include_str!("motion.hlsl");
 
 pub(crate) fn enabled() -> bool {
-    asked() && hit::enabled()
-}
-
-/// Whether the pass is made: also with raw reflections, which can end within a run.
-pub(super) fn asked() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
-    *ENABLED.get_or_init(|| crate::enabled_by_default("LARP_RR_SPECULAR_MOTION")) && hit::asked()
+    *ENABLED.get_or_init(|| crate::enabled_by_default("LARP_RR_SPECULAR_MOTION")) && hit::enabled()
 }
 
 /// Owned by the context's RR feature. Recreating it discards history,

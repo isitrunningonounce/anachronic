@@ -209,6 +209,33 @@ impl Heap {
     }
 }
 
+impl Heap {
+    /// Whether the descriptors live in memory of our own (never a placed title allocation).
+    pub(crate) fn owns_memory(&self) -> bool {
+        self.memory.is_some()
+    }
+
+    /// Checked `[start, end)` bounds of a shader-visible view heap, else None.
+    pub(crate) fn checked_view_bounds(&self) -> Option<(u64, u64)> {
+        if self.desc.kind != VIEWS_KIND || (self.desc.flags & SHADER_VISIBLE) == 0 || self.start == 0 {
+            return None;
+        }
+        let step = u64::from(increment(VIEWS_KIND)?);
+        let end = self.start.checked_add(step.checked_mul(u64::from(self.desc.count))?)?;
+        (end > self.start).then_some((self.start, end))
+    }
+}
+
+/// The view recorded at `handle` for a reader that must not fault.
+/// VODKA GAP: LMB reads the 16-byte record fault-safe under the stripe sequence; here the handle
+/// is already checked against the heap bounds by the caller and the plain [`view`] read is used.
+pub(crate) fn view_safe(handle: u64, _own_memory: bool) -> Option<View> {
+    if handle == 0 || !handle.is_multiple_of(16) {
+        return None;
+    }
+    view(handle)
+}
+
 const VIEWS_KIND: u32 = 0;
 const SAMPLERS: u32 = 1;
 const SHADER_VISIBLE: u32 = 1;

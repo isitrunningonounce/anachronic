@@ -31,6 +31,28 @@ fn entry(line: &str) -> Option<(&str, std::ops::Range<usize>)> {
     Some((key.trim(), start..start + value.len()))
 }
 
+/// `text` with the keys by which this fork's builds before 0.9.2 wrote an option under the option's
+/// name of now, which the launcher has too. None where there is nothing to change; a line of the new
+/// name stays the one that counts.
+pub(super) fn with_new_keys(text: &str) -> Option<String> {
+    const RENAMED: [(&str, &str); 1] = [("rr_raw", "raw_reflections")];
+    let mut out = text.to_owned();
+    for (old, new) in RENAMED {
+        let has = |key| out.lines().any(|line| entry(line).is_some_and(|(k, _)| k == key));
+        if !has(old) || has(new) {
+            continue;
+        }
+        out = out
+            .split_inclusive('\n')
+            .map(|line| match entry(line) {
+                Some((key, _)) if key == old => line.replacen(old, new, 1),
+                _ => line.to_owned(),
+            })
+            .collect();
+    }
+    (out != text).then_some(out)
+}
+
 /// The section a page's options are in.
 pub(super) fn section(page: Page) -> &'static str {
     match page {
@@ -187,4 +209,18 @@ pub(super) fn default_text() -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_option_keeps_its_value_under_its_new_name() {
+        let old = "[picture]\r\n; rr_raw = off\r\nrr_raw = on ; mine\r\nframe_rate = 60\r\n";
+        let new = "[picture]\r\n; rr_raw = off\r\nraw_reflections = on ; mine\r\nframe_rate = 60\r\n";
+        assert_eq!(with_new_keys(old).as_deref(), Some(new));
+        assert_eq!(with_new_keys(new), None);
+        assert_eq!(with_new_keys("rr_raw = on\nraw_reflections = off\n"), None);
+    }
 }

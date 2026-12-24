@@ -1,4 +1,4 @@
-import { getLanguage, t } from './i18n'
+import { branded, catalogText, getLanguage, t } from './i18n'
 
 // The native launcher sends these formatted status strings over IPC. Localize
 // known messages for display only; the diagnostic log still receives the original.
@@ -66,7 +66,7 @@ export function backendText(source: string): string {
   if (/^containers\s+scanning for shaders$/i.test(source)) {
     return t('Scanning game shader archives (~1–2 min on first pass)…')
   }
-  if (getLanguage() === 'en') return source
+  if (getLanguage() === 'en') return branded(source)
   // These notices combine the same translated cause and steps as the Play card.
   if (/^(?:RivaTuner Statistics Server \(RTSS\) |At one point the game waited 20 seconds or longer for the graphics card\.|The game may have timed out waiting for a frame or shader compilation\.|The game crashed inside the NVIDIA driver\.).*\n/.test(source)) {
     return source.split('\n').map(line => t(line)).join('\n')
@@ -117,7 +117,7 @@ export function backendText(source: string): string {
     const detail = failure ? t('VIrage failed ({0})', failure[1]) : t(missingReport[1])
     return t('{0}. Open the run folder to inspect runner-errors.log.', detail)
   }
-  let text = t(source)
+  let text = catalogText(source)
   for (const [pattern, template] of formattedMessages) {
     text = text.replace(pattern, (_full, ...args: unknown[]) => {
       const values = args.slice(0, -2).map(String)
@@ -129,5 +129,5 @@ export function backendText(source: string): string {
       return t(template, ...values)
     })
   }
-  return text
+  return branded(text)
 }

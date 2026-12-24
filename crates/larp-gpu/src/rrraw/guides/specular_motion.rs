@@ -19,7 +19,7 @@ const NORMALS: DXGI_FORMAT = DXGI_FORMAT_R16G16B16A16_FLOAT;
 const ROOT: &str =
     "RootConstants(num32BitConstants=40, b0), DescriptorTable(SRV(t0, numDescriptors=5), UAV(u0))";
 static PASS: OnceLock<Result<ComputePass, &'static str>> = OnceLock::new();
-static MOTION: Target = Target::new("specular motion");
+static MOTION: Target = Target::new();
 
 type Matrix = [[f32; 4]; 4];
 
@@ -332,7 +332,6 @@ float neighbourhood_distance(uint2 texel, uint2 local, float hardware_depth, flo
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 id : SV_DispatchThreadID) {
-    RAW_GATE
     uint flat = gtid.y * 8u + gtid.x;
     if (flat == 0u) {
         tile_has_specular = 0u;

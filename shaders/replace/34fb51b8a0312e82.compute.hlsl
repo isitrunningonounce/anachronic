@@ -267,6 +267,7 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     // 5. Temporal reprojection and diffuse GI accumulation.
     float4 reprojW = 0.0f;
+    float4 gPrevDepthSigned = 0.0f;
     float3 diffOut = curDiff;
     float  blendFactor = 0.0f;
     float  specHistFactor = 1.0f;
@@ -280,7 +281,8 @@ void main(uint3 dtid : SV_DispatchThreadID)
 
     if (reprojInBounds)
     {
-        float4 gPrevDepth = abs(prevDepthTex.GatherRed(s0, gatherUV));
+        gPrevDepthSigned = prevDepthTex.GatherRed(s0, gatherUV);
+        float4 gPrevDepth = abs(gPrevDepthSigned);
         float4 gPrevNormX = prevNormTex.GatherRed(s0, gatherUV);
         float4 gPrevNormY = prevNormTex.GatherGreen(s0, gatherUV);
         uint4  gPrevMeta  = asuint(prevMetaTex.GatherRed(s0, gatherUV));
@@ -492,9 +494,17 @@ void main(uint3 dtid : SV_DispatchThreadID)
             float4 gSpecR = prevSpecTex.GatherRed(s1, gatherUV);
             float4 gSpecG = prevSpecTex.GatherGreen(s1, gatherUV);
             float4 gSpecB = prevSpecTex.GatherBlue(s1, gatherUV);
-            float3 prevSpec = weighted_gather_rgb(reprojW, gSpecR, gSpecG, gSpecB) * prevExp;
+            // The stored depth is negative where the last frame's pixel took the probes and positive
+            // where it took a ray (section 6). A ray's color is no history for a probe reflection:
+            // drop those taps, and keep the current probe alone when none is left (after Darner
+            // 1a963c152 by luoshengjin).
+            float4 probeW = select(gPrevDepthSigned < 0.0f, reprojW, 0.0f);
+            float probeSum = probeW.x + probeW.y + probeW.z + probeW.w;
+            bool probeHist = probeSum > 0.0f;
+            probeW = select(all(gPrevDepthSigned < 0.0f), reprojW, probeW / select(probeHist, probeSum, 1.0f));
+            float3 prevSpec = weighted_gather_rgb(probeW, gSpecR, gSpecG, gSpecB) * prevExp;
             float3 tmPrevSpec = tonemap_fwd(prevSpec, tonemapScale);
-            tmSpec = lerp(tmSpec, tmPrevSpec, (blendFactor * specHistFactor) * viewAlign);
+            tmSpec = lerp(tmSpec, tmPrevSpec, select(probeHist, (blendFactor * specHistFactor) * viewAlign, 0.0f));
         }
 
         float3 specFinal = tonemap_inv(tmSpec, tonemapScale) * expCur.y;

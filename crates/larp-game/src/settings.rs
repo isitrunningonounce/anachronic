@@ -96,12 +96,6 @@ pub enum Target {
     /// Whether the title's anisotropic samplers filter at 16x
     /// (`larp_gpu::ask_aniso16`): 0 at its own level, 1 at 16x (default).
     AnisotropicFiltering,
-    /// Whether reflections are traced on the full grid at every quality level, as the
-    /// title's Ultra does (`apps/larp`, `gi_ultra`): 0 the level's own, 1 the full grid.
-    FullReflections,
-    /// Whether the title hands its reflections on unfiltered for Ray Reconstruction to clean
-    /// (`larp_gpu::rrraw`): 0 off, 1 on.
-    RawReflections,
     /// The title's first-person camera: 0 off, 1 on.
     FirstPerson,
     /// Horizontal field of view in whole degrees at 16:9. Default leaves the camera alone.
@@ -136,11 +130,17 @@ pub enum Target {
     PanelKey(&'static str),
     /// Live override of the launcher rain fix. Default follows LARP_RAIN_FIX.
     RainFix,
+    /// RT Ultra (`larp_hle::rt_ultra`): 0 off, 1 crisp, 2 raw, 3 to 5 full-resolution reflections.
+    RtUltra,
+    /// The sun shadow cascades' depth bias tightened (`larp_hle::rt_ultra`): 0 off, 1 on.
+    TightShadows,
     /// When the performance advisor shows alerts or its limiter bar
     /// (`larp_gpu::overlay::advisor::Mode`): 0 off, 1 auto (problems only,
     /// default), 2 always.
     PerfAlerts,
     PerfOverlay,
+    /// Raw reflections into Ray Reconstruction (`LARP_RR_RAW`, `larp_gpu::rrraw`): read once at start.
+    RrRaw,
     /// How strong one of the pad's sticks is (`larp_hle` `gameinput::sticks`).
     StickSensitivity(Stick),
     /// How one of the pad's sticks answers small moves: 0 linear, 1 quadratic.
@@ -189,8 +189,6 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::TextureSharpness => Some("sharp"),
             Target::AnisotropicFiltering => Some("on"),
-            Target::FullReflections => Some("off"),
-            Target::RawReflections => Some("off"),
             Target::FirstPerson => Some("off"),
             Target::FirstPersonFov => Some("game"),
             Target::Controller(ControllerOption::Connection) => Some("auto"),
@@ -230,8 +228,10 @@ impl Target {
             Target::HdrPaperWhite => Some("150"),
             Target::RainFix => Some("launcher"),
             Target::PanelKey(default) => Some(default),
+            Target::RtUltra | Target::TightShadows => Some("off"),
             Target::PerfAlerts => Some("auto"),
             Target::PerfOverlay => Some("off"),
+            Target::RrRaw => Some("off"),
             Target::ColorFilter => Some("0%"),
             Target::StickCurve(_) => Some("linear"),
             Target::DrawScale
@@ -271,8 +271,6 @@ impl Target {
             | Target::TextureDetail
             | Target::TextureSharpness
             | Target::AnisotropicFiltering
-            | Target::FullReflections
-            | Target::RawReflections
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -285,8 +283,11 @@ impl Target {
             | Target::PanelScale
             | Target::RainFix
             | Target::PanelKey(_)
+            | Target::RtUltra
+            | Target::TightShadows
             | Target::PerfAlerts
             | Target::PerfOverlay
+            | Target::RrRaw
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::Controller(_) => false,
@@ -791,6 +792,18 @@ const TRIGGER_LEVELS: &[Choice] = &[
 /// The title's quality levels (its enum table 0x146D70D18 also has
 /// Custom 4 and Special 5, which are not offered).
 const QUALITY: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0)];
+/// As [`QUALITY`], with the title's own level 4 of the ray-tracing structures (full-detail
+/// meshes), which its menu does not offer. From larp-rt-ultra v2.0.0 (sov87, GPL-3.0-or-later).
+const QUALITY_BVH: &[Choice] = &[c("low", 0.0), c("medium", 1.0), c("high", 2.0), c("ultra", 3.0), c("ultra+", 4.0)];
+/// `rt_ultra` (`larp_hle::rt_ultra::Mode::of`).
+const RT_ULTRA: &[Choice] = &[
+    c("off", 0.0),
+    c("crisp", 1.0),
+    c("raw", 2.0),
+    c("full-res", 3.0),
+    c("full-res 16px", 4.0),
+    c("full-res 8px", 5.0),
+];
 const DRAW_SCALE: &[Choice] = &[
     c("20%", 0.20),
     c("30%", 0.30),
@@ -1133,9 +1146,9 @@ pub const SETTINGS: &[Setting] = &[
         page: Page::Picture,
         label: "Raw reflections",
         about: "Sharper, fuller reflections: the title hands them on unfiltered and Ray Reconstruction cleans them. Costs GPU time. Needs DLSS with ray_reconstruction on at the start; both stay on while they run.",
-        target: Target::RawReflections,
-        choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Start("the title is patched for it at the start"),
+        target: Target::RrRaw,
+        choices: SWITCH,
+        when: When::Start("the reflection shaders are translated with it once, at start"),
         env: Some("LARP_RR_RAW"),
     },
     Setting {
@@ -1317,16 +1330,6 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Start("the title's samplers and pipelines are made with it"),
         env: Some("LARP_ANISO_16"),
-    },
-    Setting {
-        key: "full_reflections",
-        page: Page::Picture,
-        label: "Full-detail reflections",
-        about: "Traces ray-traced reflections at full detail at every quality level, as the title's Ultra does. Costs GPU time.",
-        target: Target::FullReflections,
-        choices: &[c("off", 0.0), c("on", 1.0)],
-        when: When::Start("the title's quality table is changed at the start"),
-        env: Some("LARP_FULL_REFLECTIONS"),
     },
     Setting {
         key: "depth_of_field",
@@ -1582,6 +1585,26 @@ pub const SETTINGS: &[Setting] = &[
         env: Some("LARP_PERF_OVERLAY"),
     },
     Setting {
+        key: "rt_ultra",
+        page: Page::Picture,
+        label: "RT Ultra",
+        about: "Sharper ray-traced reflections. Crisp: less blur. Raw: no denoiser, for Ray Reconstruction. Full-res: reflections at full render size with Ultra lighting; heavy.",
+        target: Target::RtUltra,
+        choices: RT_ULTRA,
+        when: When::Start("its hooks go in before the game runs"),
+        env: None,
+    },
+    Setting {
+        key: "rt_ultra_shadows",
+        page: Page::Picture,
+        label: "RT Ultra sun shadows",
+        about: "Brings distant sun shadows closer to what casts them. May show streaks on some surfaces.",
+        target: Target::TightShadows,
+        choices: SWITCH,
+        when: When::Start("it is put in before the game runs"),
+        env: None,
+    },
+    Setting {
         key: "panel_scale",
         page: Page::Picture,
         label: "Performance overlay size",
@@ -1670,7 +1693,7 @@ pub const SETTINGS: &[Setting] = &[
     untested("water_quality", "Water quality", "Quality of water.", 0x4dc, Kind::I32, QUALITY, When::Now),
     untested("async_compute_enabled", "Asynchronous compute", "Lets the title run work on its asynchronous compute queue.", 0x4f0, Kind::Bool, SWITCH, When::Now),
     untested("alpha_transmission", "Light through thin surfaces", "Quality of light through thin surfaces (leaves, cloth).", 0x4f4, Kind::I32, QUALITY, When::Now),
-    untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures.", 0x4f8, Kind::I32, QUALITY, When::Now),
+    untested("bvh_quality", "Ray-tracing structure quality", "Quality of the ray-tracing structures. Ultra+ is the game's hidden top level; it uses more VRAM.", 0x4f8, Kind::I32, QUALITY_BVH, When::Start("the game sizes its ray-tracing memory for it")),
     untested("damage_models_enabled", "Damage models", "Damage models of vehicles and objects.", 0x4fc, Kind::Bool, SWITCH, When::Now),
     untested("decal_quality", "Decal quality", "Quality of decals.", 0x500, Kind::I32, QUALITY, When::Now),
     untested("decoration_resolution_shift", "Decoration texture shift", "Resolution of decoration textures, as a power-of-two shift down.", 0x504, Kind::I32, &[c("0", 0.0), c("1", 1.0), c("2", 2.0), c("3", 3.0)], When::Reset),

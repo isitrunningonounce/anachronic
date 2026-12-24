@@ -38,8 +38,8 @@ pub(crate) fn installed_build_id(path: &Path) -> Option<String> {
 }
 
 const RELEASE_HOST: &str = "git.gtahub.st";
-const RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases";
-const RELEASE_PAGE: &str = "https://git.gtahub.st/skuza/vodka/releases";
+const RELEASE_API: &str = "https://git.gtahub.st/api/v1/repos/LITH/anachronic/releases";
+pub(crate) const RELEASE_PAGE: &str = "https://git.gtahub.st/LITH/anachronic/releases";
 pub const ASSET_NAME: &str = "vodka-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -240,7 +240,7 @@ fn is_release_host(url: &Url) -> bool {
 fn mirror_attachment(url: &Url) -> Option<(&str, &str)> {
     let path = url
         .as_str()
-        .strip_prefix("https://lucia.st/git/skuza/vodka/")?;
+        .strip_prefix("https://lucia.st/git/LITH/anachronic/")?;
     let (tag, rest) = path.split_once('/')?;
     let (id, name) = rest.split_once('/')?;
     if let Some((base, pre)) = tag.split_once('-') {
@@ -1586,10 +1586,10 @@ mod tests {
             ("v0.7.6", "14986", CHECKSUMS_NAME),
         ] {
             let original = url(&format!(
-                "https://git.gtahub.st/skuza/vodka/releases/download/{tag}/{name}"
+                "https://git.gtahub.st/LITH/anachronic/releases/download/{tag}/{name}"
             ));
             let attachment = url(&format!(
-                "https://lucia.st/git/skuza/vodka/{tag}/{id}/{name}"
+                "https://lucia.st/git/LITH/anachronic/{tag}/{id}/{name}"
             ));
             assert!(allowed_update_url(original.as_str()));
             assert!(!allowed_update_url(attachment.as_str()));
@@ -1602,14 +1602,14 @@ mod tests {
     fn mirror_prerelease_redirects_require_exact_packager_tags() {
         for tag in ["v1.2.3-beta.2", "v1.2.3-rc.10"] {
             let original = url(&format!("{}/download/{tag}/{ASSET_NAME}", RELEASE_PAGE));
-            let next = url(&format!("https://lucia.st/git/skuza/vodka/{tag}/1/{ASSET_NAME}"));
+            let next = url(&format!("https://lucia.st/git/LITH/anachronic/{tag}/1/{ASSET_NAME}"));
             assert!(allowed_redirect(&[original], &next));
         }
         for tag in [
             "1.2.3-beta.1", "v1.2.3-alpha.1", "v1.2.3-beta", "v1.2.3-rc.",
             "v1.2.3-rc.1.2", "v1.2.3-beta.1+meta", "v1.2.3-rc.-1",
         ] {
-            let next = url(&format!("https://lucia.st/git/skuza/vodka/{tag}/1/{ASSET_NAME}"));
+            let next = url(&format!("https://lucia.st/git/LITH/anachronic/{tag}/1/{ASSET_NAME}"));
             assert!(!allowed_response_url(&next), "{tag}");
         }
     }
@@ -1617,27 +1617,27 @@ mod tests {
     #[test]
     fn mirror_redirect_cannot_switch_host_release_or_file() {
         let previous = [url(
-            "https://git.gtahub.st/skuza/vodka/releases/download/v0.7.7/SHA256SUMS.txt",
+            "https://git.gtahub.st/LITH/anachronic/releases/download/v0.7.7/SHA256SUMS.txt",
         )];
         for target in [
-            "http://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st.evil.example/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st@evil.example/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://user:pass@lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st:8443/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt",
+            "http://lucia.st/git/LITH/anachronic/v0.7.7/16108/SHA256SUMS.txt",
+            "https://lucia.st.evil.example/git/LITH/anachronic/v0.7.7/16108/SHA256SUMS.txt",
+            "https://lucia.st@evil.example/git/LITH/anachronic/v0.7.7/16108/SHA256SUMS.txt",
+            "https://user:pass@lucia.st/git/LITH/anachronic/v0.7.7/16108/SHA256SUMS.txt",
+            "https://lucia.st:8443/git/LITH/anachronic/v0.7.7/16108/SHA256SUMS.txt",
             "https://lucia.st/git/other/vodka/v0.7.7/16108/SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/bad/SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7//SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt/extra",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt?other",
+            "https://lucia.st/git/LITH/anachronic/v0.7.7/bad/SHA256SUMS.txt",
+            "https://lucia.st/git/LITH/anachronic/v0.7.7//SHA256SUMS.txt",
+            "https://lucia.st/git/LITH/anachronic/v0.7.7/16108/SHA256SUMS.txt/extra",
+            "https://lucia.st/git/LITH/anachronic/v0.7.7/16108/SHA256SUMS.txt?other",
         ] {
             let next = url(target);
             assert!(!allowed_redirect(&previous, &next), "{target}");
             assert!(!allowed_response_url(&next), "{target}");
         }
         for target in [
-            "https://lucia.st/git/skuza/vodka/v0.7.6/14986/SHA256SUMS.txt",
-            "https://lucia.st/git/skuza/vodka/v0.7.7/16105/vodka-win64.zip",
+            "https://lucia.st/git/LITH/anachronic/v0.7.6/14986/SHA256SUMS.txt",
+            "https://lucia.st/git/LITH/anachronic/v0.7.7/16105/vodka-win64.zip",
             "https://github.com/skuza-oss/vodka/releases/download/v0.7.7/SHA256SUMS.txt",
         ] {
             assert!(!allowed_redirect(&previous, &url(target)), "{target}");
@@ -1646,15 +1646,15 @@ mod tests {
 
     #[test]
     fn mirror_attachment_is_terminal_and_cannot_serve_metadata_or_github() {
-        let attachment = url("https://lucia.st/git/skuza/vodka/v0.7.7/16108/SHA256SUMS.txt");
+        let attachment = url("https://lucia.st/git/LITH/anachronic/v0.7.7/16108/SHA256SUMS.txt");
         for original in [
-            "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases/latest",
+            "https://git.gtahub.st/api/v1/repos/LITH/anachronic/releases/latest",
             "https://github.com/skuza-oss/vodka/releases/download/v0.7.7/SHA256SUMS.txt",
         ] {
             assert!(!allowed_redirect(&[url(original)], &attachment));
         }
         let mirror =
-            url("https://git.gtahub.st/skuza/vodka/releases/download/v0.7.7/SHA256SUMS.txt");
+            url("https://git.gtahub.st/LITH/anachronic/releases/download/v0.7.7/SHA256SUMS.txt");
         assert!(!allowed_redirect(&[mirror.clone(), attachment], &mirror));
     }
 

@@ -2108,7 +2108,46 @@ extern "system" fn upscaler_mode_picked() -> u32 {
         picked
     };
     larp_hle::dlss::mode_picked(picked, answered);
+    if !larp_hle::rrtitle::route_picked(answered) {
+        tracing::error!(answered, "raw reflections lost the FidelityFX route and require a restart");
+        std::process::exit(1);
+    }
     answered
+}
+
+/// Installs the raw reflection title hooks (`larp_hle::rtultra`) and arms the boot (`larp_hle::rrtitle`).
+/// Only reached when `LARP_RR_RAW` asks for it. Port from LMB `hooks::rt_ultra`.
+/// VODKA GAP: LMB checks the retail build by its `lod_scale` hook row, which VODKA does not have;
+/// any build with a hook table passes here.
+pub fn rt_ultra_raw(blake3_hex: &str, base: usize) -> anyhow::Result<()> {
+    if larp_game::hooks::hooks(blake3_hex).is_none() {
+        tracing::warn!("raw reflections: skipped (no hook table for this build)");
+        larp_hle::rrtitle::refuse_at_boot("not_retail_build");
+        return Ok(());
+    }
+    // VODKA GAP: the title-patching modes (`LARP_RR_RAW_TITLE=beer|hooks|full`) need LMB's deferred
+    // Ray Reconstruction evaluate and surface capture in the thin list; only the legacy route is ported.
+    if larp_hle::rrtitle::title_mode() != larp_hle::rrtitle::TitleMode::Off {
+        tracing::warn!("raw reflections: LARP_RR_RAW_TITLE is not ported to this build; the title mode stays off");
+        larp_hle::rrtitle::refuse_at_boot("title_mode_not_ported");
+        return Ok(());
+    }
+    // With the `rt_ultra` option on, its module (`larp_hle::rt_ultra`) has these three title functions
+    // hooked already and guards the same tables; only one of the two may be there.
+    let reset_hooked = larp_hle::rt_ultra::active() != larp_hle::rt_ultra::Mode::Off || larp_hle::rtultra::install(base);
+    larp_hle::rrtitle::arm_at_boot(base, reset_hooked).map_err(anyhow::Error::msg)?;
+    if larp_hle::settings::live() {
+        return Ok(());
+    }
+    larp_hle::rrtitle::probe_unavailable("no_frame_hook");
+    let started = std::thread::Builder::new().name("larp-rt-ultra".to_owned()).spawn(|| loop {
+        larp_hle::rtultra::frame();
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    });
+    if let Err(error) = started {
+        tracing::warn!("raw reflections: fallback thread did not start: {error}");
+    }
+    Ok(())
 }
 
 /// The title's viewport records, as addresses ([`camera_source`]).
@@ -3036,6 +3075,80 @@ pub fn rain_height_range(blake3_hex: &str, base: usize) {
             ),
         }
     }
+}
+
+static RT_FRAME: AtomicUsize = AtomicUsize::new(0);
+static RT_RESET: AtomicUsize = AtomicUsize::new(0);
+static RT_DESTROY: AtomicUsize = AtomicUsize::new(0);
+
+extern "system" fn rt_ultra_frame() {
+    larp_hle::rt_ultra::before_frame();
+    // SAFETY: the function as it was.
+    let original: extern "system" fn() = unsafe { std::mem::transmute(RT_FRAME.load(Ordering::Acquire)) };
+    original();
+}
+
+extern "system" fn rt_ultra_reset(a: i64) {
+    larp_hle::rt_ultra::before_reset();
+    // SAFETY: the function as it was, with its own argument.
+    let original: extern "system" fn(i64) = unsafe { std::mem::transmute(RT_RESET.load(Ordering::Acquire)) };
+    original(a);
+    larp_hle::rt_ultra::after_reset();
+}
+
+extern "system" fn rt_ultra_destroy() -> i64 {
+    larp_hle::rt_ultra::before_destroy();
+    // SAFETY: the function as it was.
+    let original: extern "system" fn() -> i64 = unsafe { std::mem::transmute(RT_DESTROY.load(Ordering::Acquire)) };
+    original()
+}
+
+/// Places what the `rt_ultra` and `rt_ultra_shadows` options ask for (`larp_hle::rt_ultra`),
+/// and nothing when they are off. The mode goes in force only when all its hooks are placed.
+/// Call before the title runs, after the settings are loaded.
+pub fn rt_ultra(blake3_hex: &str, base: usize) {
+    use larp_hle::rt_ultra as rt;
+    let (mode, tight) = (rt::asked(), rt::tight_bias_asked());
+    if mode == rt::Mode::Off && !tight {
+        return;
+    }
+    if !blake3_hex.starts_with(rt::BUILD) {
+        tracing::warn!("rt ultra: not for this build of the game: nothing changed");
+        return;
+    }
+    // SAFETY: the image of that build (its hash), mapped at `base`, before it runs.
+    if let Err(why) = unsafe { rt::verify(base) } {
+        tracing::warn!("rt ultra: {why}: nothing changed");
+        return;
+    }
+    if tight {
+        let bytes = |v: [f32; 4]| v.map(f32::to_le_bytes).concat();
+        // SAFETY: read-only data of that image, compared first, before the title runs.
+        match unsafe { larp_loader::patch(base + rt::CASCADE_BIAS, &bytes(rt::CASCADE_BIAS_STOCK), &bytes(rt::CASCADE_BIAS_TIGHT)) } {
+            Ok(()) => println!("rt ultra       sun shadows: depth bias tightened"),
+            Err(e) => tracing::warn!("rt ultra: the shadow cascades' bias not changed: {e}"),
+        }
+    }
+    if mode == rt::Mode::Off {
+        return;
+    }
+    // Whole position-independent instructions: pushes, and the first one's sub rsp, 28h.
+    let hooks: [(&str, usize, &[u8], usize, &AtomicUsize); 3] = [
+        ("SR_Destroy", rt::DESTROY, &[0x41, 0x57, 0x41, 0x56, 0x41, 0x55, 0x41, 0x54], rt_ultra_destroy as *const () as usize, &RT_DESTROY),
+        ("sr_init_reset", rt::INIT_RESET, &[0x55, 0x41, 0x57, 0x41, 0x56, 0x41, 0x55], rt_ultra_reset as *const () as usize, &RT_RESET),
+        ("sr_frame_update", rt::FRAME_UPDATE, &[0x56, 0x53, 0x48, 0x83, 0xEC, 0x28], rt_ultra_frame as *const () as usize, &RT_FRAME),
+    ];
+    for (name, rva, entry, hook, original) in hooks {
+        // SAFETY: the function's first bytes in that image, compared by the detour; no title
+        // code runs yet. A hook alone passes through until the mode is in force.
+        if let Err(e) = unsafe { larp_loader::detour(base + rva, entry, &[], hook, original) } {
+            tracing::warn!("rt ultra: {name} at title+{rva:#x} not placed: {e}; the mode stays off");
+            return;
+        }
+    }
+    // SAFETY: verified above.
+    unsafe { rt::install(base) };
+    println!("rt ultra       {mode:?}: three hooks placed, tables set");
 }
 
 /// Detours the title's settings apply and its settings manager's update

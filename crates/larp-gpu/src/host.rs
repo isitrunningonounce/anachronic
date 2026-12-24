@@ -4023,6 +4023,36 @@ pub(crate) fn offline_host() -> Result<&'static Host, &'static str> {
     host_for(HostUse::ShaderPreparation)
 }
 
+/// The host queue's completed fence value (port from LMB).
+pub(crate) fn capture_completed(queue: usize) -> u64 {
+    host().map_or(0, |h| unsafe { h.fences[queue].GetCompletedValue() })
+}
+
+/// `(vendor_id, dedicated_video_memory_bytes)` of the hardware adapter with the most video memory
+/// (port from LMB `adapter_info`, DXGI path only). Does not create the D3D12 host, so it is safe at
+/// boot. LMB also corrects the figure with `cardmem::effective_dedicated_vram`, which VODKA lacks.
+pub fn adapter_info() -> Option<(u32, u64)> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1};
+    // SAFETY: plain DXGI enumeration on a factory we create and drop here.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+        let mut best: Option<(u32, u64)> = None;
+        let mut index = 0;
+        while let Ok(adapter) = factory.EnumAdapters1(index) {
+            index += 1;
+            let Ok(desc) = adapter.GetDesc1() else { continue };
+            if desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                continue;
+            }
+            let dedicated = desc.DedicatedVideoMemory as u64;
+            if best.is_none_or(|(_, most)| dedicated > most) {
+                best = Some((desc.VendorId, dedicated));
+            }
+        }
+        best
+    }
+}
+
 /// The host GPU, created on first use. Optional hooks can probe this.
 pub(crate) fn host() -> Option<&'static Host> {
     host_for(HostUse::Gameplay).ok()
@@ -9618,22 +9648,6 @@ impl CardCompares {
 }
 
 #[cfg(test)]
-mod test_wait_tests {
-    use super::finished_for_test;
-
-    #[test]
-    fn a_test_waits_for_its_own_fence() {
-        assert!(!finished_for_test(6, 7) && finished_for_test(7, 7) && finished_for_test(u64::MAX - 1, 7));
-    }
-
-    #[test]
-    #[should_panic(expected = "the device was removed")]
-    fn a_removed_device_never_counts_as_done() {
-        finished_for_test(u64::MAX, 7);
-    }
-}
-
-#[cfg(test)]
 mod card_compare_tests;
 
 /// What made a copy or fill step (`Step::Copy`, `Step::Fill`), for the
@@ -9712,7 +9726,8 @@ enum Step {
     Exact(std::sync::Arc<crate::shadow::Shadow>, usize, usize, Ask),
 }
 
-/// A successful signal behind a set of host lists on their actual execution queue.
+/// A successful signal behind a set of host lists on their actual execution queue
+/// (port from LMB, for the raw reflection readbacks).
 #[derive(Clone, Copy)]
 pub(crate) struct QueueFence {
     pub(crate) queue: usize,
@@ -9727,20 +9742,11 @@ impl QueueFence {
     }
 
     pub(crate) fn is_complete(self) -> bool {
-        self.reached(capture_completed)
+        host().is_some_and(|host| {
+            // SAFETY: a plain query of the queue's live fence.
+            self.reached(|queue| unsafe { host.fences[queue].GetCompletedValue() })
+        })
     }
-}
-
-/// Whether the card is done with a test's lists. It panics where the device is gone: nothing they
-/// were to write is there, and nothing they use may be let go as if they had run.
-#[cfg(test)]
-fn finished_for_test(completed: u64, fence: u64) -> bool {
-    assert_ne!(completed, u64::MAX, "the device was removed under a test's lists");
-    completed >= fence
-}
-
-pub(crate) fn capture_completed(queue: usize) -> u64 {
-    host().map_or(0, |h| h.completed_fence(queue))
 }
 
 type AfterSignal = Box<dyn FnOnce(QueueFence) + Send>;
@@ -9752,6 +9758,8 @@ type AfterSignal = Box<dyn FnOnce(QueueFence) + Send>;
 struct Deferred {
     /// Destination, source, bytes.
     copies: Vec<Step>,
+    /// Runs once behind the successful queue signal for this recording (port from LMB).
+    after_signal: Vec<AfterSignal>,
     /// Sorted union of mirrored and fed GPU writes. Promoted
     /// bindings can check these without scanning every refresh and fill.
     gpu_writes: Vec<(usize, usize)>,
@@ -9824,8 +9832,6 @@ struct Deferred {
     /// for (`crate::list`'s cut at such a write): its submission signals
     /// the host queue's fence right behind it ([`Host::submit`]).
     ends_at_write: bool,
-    /// Work owed once the submission's fence value is known ([`HostList::after_signal`]).
-    after_signal: Vec<AfterSignal>,
 }
 
 /// Batched handle for deferring multiple buffer refreshes / owned holds under one
@@ -9947,6 +9953,7 @@ impl Deferred {
         let released = self.take_uploads();
         let Deferred {
             copies,
+            after_signal,
             gpu_writes,
             uploads,
             upload_bytes: _,
@@ -9972,10 +9979,9 @@ impl Deferred {
             #[cfg(feature = "diagnostics")]
             fed_reads,
             ends_at_write,
-            after_signal,
         } = self;
-        after_signal.clear();
         copies.reuse();
+        after_signal.clear();
         gpu_writes.reuse();
         uploads.reuse();
         kept.reuse();
@@ -17006,21 +17012,6 @@ impl Host {
         crate::cardzones::behind(crate::queues::COMPUTE, crate::cardzones::WAIT_FETCH);
     }
 
-    /// Submits `runs` to the graphics queue and waits until the card is done with them.
-    #[cfg(test)]
-    pub(crate) fn wait_for_test(&self, runs: &[&HostList]) {
-        let (submitted, sent) = self.submit(runs, true, false, crate::queues::GRAPHICS, [0; 2], false, None).expect("test submission");
-        drop(submitted);
-        let started = std::time::Instant::now();
-        while !finished_for_test(self.completed_fence(sent.queue), sent.fence) {
-            assert!(started.elapsed() < std::time::Duration::from_secs(10), "the card did not finish a test's lists");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-        }
-        // Else what other tests of the process retire would wait for it for good.
-        FINISHED.fetch_max(sent.number, Ordering::AcqRel);
-        bury(sent.number);
-    }
-
     /// The device removal sentinel (u64::MAX) is not a completed flight.
     pub(crate) fn completed_fence(&self, queue: usize) -> u64 {
         // SAFETY: the host owns both queue fences for its lifetime.
@@ -17261,6 +17252,7 @@ impl Host {
         submitted: Option<SubmissionGuard<'a>>,
     ) -> Option<(SubmissionGuard<'a>, Sent)> {
         sendprep::begin();
+        let mut signalled_work: Vec<AfterSignal> = Vec::new();
         let queue = if late { queue } else { crate::queues::GRAPHICS };
         // Diagnostics, with the fed heap's check: the lists' host queue,
         // for its lines (`crate::heapfeed::Reads::check`).
@@ -17561,6 +17553,7 @@ impl Host {
                 list.finish_pending_close();
             }
             list.run_deferred(&mut batch, has_plans, &mut submitted.shadows);
+            list.take_after_signal(&mut signalled_work);
             sendprep::prepared();
             crate::submitzones::to(crate::submitzones::Place::Preludes);
             #[cfg(feature = "diagnostics")]
@@ -17944,13 +17937,8 @@ impl Host {
                 |details| finish_failure(claim.take().expect("claimed with the status"), Some(self), details),
             );
             self.card_sent_at(queue, fence);
-            if cfg!(test) || crate::rrraw::ever_armed() {
-                for list in runs {
-                    let work = std::mem::take(&mut list.deferred().after_signal);
-                    for done in work {
-                        done(QueueFence { queue, value: fence });
-                    }
-                }
+            for work in signalled_work {
+                work(QueueFence { queue, value: fence });
             }
             let (mark, marks) = submission_marks(&marks, fence, split_prelude);
             if let Some(ref mut prelude) = prelude_sends {
@@ -19338,6 +19326,9 @@ impl HostList {
     /// written where the entry says so.
     pub(crate) fn stated(&self, copy: &std::sync::Arc<crate::resource::HostTexture>, sub: [u32; 6], layout: u32, written: bool) {
         self.mark_dirty(DIRTY_NAMED | DIRTY_ENTRIES);
+        if layout != crate::barriers::LAYOUT_KEEP && crate::barriers::subresource_in_range(copy.shape(), sub, 0) {
+            copy.note_recorded_layout0(layout);
+        }
         let mut session = self.record.session();
         session.named(|named| {
             named.entry(std::sync::Arc::as_ptr(copy) as usize).or_insert_with(|| Named::of(copy)).write |= written;
@@ -19380,46 +19371,79 @@ impl HostList {
         })
     }
 
-    /// The layout a pass of the layer's finds subresource 0 of `copy` in, right behind a program of
-    /// the title's on this list that has it bound as `bound`. None where nothing on this list tells.
-    ///
-    /// The lists of a frame are translated in any order and on several threads, so what other
-    /// lists said last tells nothing about the point of the frame this one runs at. This list's own
-    /// last barrier does. Where it has none, the binding does: D3D12 lets a program read a texture
-    /// only in a layout that holds shader reads, and write it only in one that holds writes. Of the
-    /// layouts the title's barriers can leave a texture in, those are the common and the generic
-    /// read layouts, which all hold copies from it too, and the one for unordered access
-    /// (`crate::barriers` tests `a_title_texture_a_program_reads_may_be_copied_from`).
-    pub(crate) fn layout_behind(
-        &self,
-        copy: &std::sync::Arc<crate::resource::HostTexture>,
-        bound: crate::rrraw::Binding,
-    ) -> Option<u32> {
-        let own = self.has_dirty(DIRTY_ENTRIES).then(|| {
-            self.record.session().entries(|entries| {
-                entries.iter().rev()
-                    .find(|(held, sub, _)| {
-                        std::sync::Arc::ptr_eq(held, copy)
-                            && crate::barriers::subresource_in_range(copy.shape(), *sub, 0)
-                    })
-                    .map(|&(_, _, layout)| layout)
-            })
-        });
-        own.flatten().or(match bound {
-            crate::rrraw::Binding::Read => Some(crate::barriers::LAYOUT_GENERIC_READ),
-            crate::rrraw::Binding::Write => Some(crate::barriers::LAYOUT_UNORDERED_ACCESS),
-            crate::rrraw::Binding::None => None,
-        })
-    }
-
-    /// Work done once the list was submitted and the fence value behind it is known.
+    /// Runs `work` once behind the successful queue signal that follows this list's
+    /// submission (port from LMB). It runs behind the last signal of the submission the
+    /// list goes in, which is never earlier than the list's own.
     pub(crate) fn after_signal(&self, work: impl FnOnce(QueueFence) + Send + 'static) {
         self.deferred().after_signal.push(Box::new(work));
     }
 
+    fn take_after_signal(&self, work: &mut Vec<AfterSignal>) {
+        work.append(&mut self.deferred().after_signal);
+    }
+
+    /// Marks that GPU work was recorded on this list. Port from LMB, where it feeds a
+    /// barrier-elision optimisation VODKA does not have, so nothing is tracked here.
     #[inline]
-    pub(crate) fn mark_work(&self) {
-        self.note_gpu_work();
+    pub(crate) fn mark_work(&self) {}
+
+    /// The host layout `copy` is in at this point of the list's recording (port from LMB):
+    /// only a texture of one subresource (a presented frame's); `None` for any other.
+    pub(crate) fn layout_now(&self, copy: &std::sync::Arc<crate::resource::HostTexture>) -> Option<u32> {
+        if copy.shape() != [1, 1, 1] {
+            return None;
+        }
+        self.layout_of_now(copy, 0)
+    }
+
+    /// Like [`HostList::layout_of_now`], but starting from `prefix` when given instead of
+    /// the layout the submitted lists left (port from LMB).
+    pub(crate) fn layout_from(
+        &self,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+        subresource: u32,
+        prefix: Option<u32>,
+    ) -> Option<u32> {
+        let initial = prefix.or_else(|| copy.layout_of(subresource))?;
+        if !self.has_dirty(DIRTY_ENTRIES) {
+            return Some(initial);
+        }
+        let shape = copy.shape();
+        self.record.session().entries(|entries| {
+            let relevant = entries.iter().filter_map(|(held, sub, stated)| {
+                std::sync::Arc::ptr_eq(held, copy).then_some((*sub, *stated))
+            });
+            crate::barriers::resolve_subresource_layout(shape, initial, relevant, subresource)
+        })
+    }
+
+    /// A concrete subresource-0 layout from this recording or its ordered submission
+    /// prefix. A pooled copy needs a local transition (port from LMB).
+    pub(crate) fn ordered_layout0(
+        &self,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+        prefix: Option<u32>,
+    ) -> Option<u32> {
+        use crate::barriers::LAYOUT_KEEP;
+        let initial = if copy.pooled() { LAYOUT_KEEP } else { prefix.unwrap_or(LAYOUT_KEEP) };
+        self.layout_from(copy, 0, Some(initial)).filter(|&layout| layout != LAYOUT_KEEP)
+    }
+
+    /// Like [`HostList::layout_of_now`] for unpooled DLSS-RR guide targets (port from LMB).
+    /// A list with no barrier of its own on `copy`, whose submitted layout is still undefined
+    /// because an earlier list is not submitted yet, sees the layout last recorded on any list.
+    pub(crate) fn guide_layout_of_now(
+        &self,
+        copy: &std::sync::Arc<crate::resource::HostTexture>,
+        subresource: u32,
+    ) -> Option<u32> {
+        let resolved = self.layout_of_now(copy, subresource)?;
+        if subresource != 0 || resolved != crate::barriers::LAYOUT_UNDEFINED || copy.pooled() {
+            return Some(resolved);
+        }
+        let own = self.has_dirty(DIRTY_ENTRIES)
+            && self.record.session().entries(|entries| entries.iter().any(|(held, ..)| std::sync::Arc::ptr_eq(held, copy)));
+        Some(if own { resolved } else { copy.recorded_layout0() })
     }
 
     /// A texture of the layer's own (`crate::resource::HostTexture::rest`)
@@ -22937,7 +22961,7 @@ impl Meter {
             self.caption = Some(buffer);
         }
         let Some(caption) = &self.caption else { return };
-        let text = format!(" | VODKA {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
+        let text = format!(" | Anachronic {fps:.0} fps {ms:.1} ms/frame {draws:.0} draws/frame");
         let mut text: Vec<u16> = caption.iter().copied().chain(text.encode_utf16()).collect();
         text.push(0);
         // Setting the text waits for the window's thread (a title thread,
@@ -23250,8 +23274,8 @@ impl Host {
             if state != D3D12_RESOURCE_STATE_PRESENT {
                 list.ResourceBarrier(&[transition(&back, state, D3D12_RESOURCE_STATE_PRESENT)]);
             }
-            crate::cardzones::layer_close(list);
             crate::rrraw::present(&copy);
+            crate::cardzones::layer_close(list);
             copy.close();
             let flown = match slot {
                 Some(i) => {
@@ -25682,7 +25706,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("VODKA"),
+            w!("Anachronic"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             x,
             y,

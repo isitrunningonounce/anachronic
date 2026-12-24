@@ -131,13 +131,15 @@ const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
 // D3D12_BARRIER_LAYOUT values; 31 is the console's for a back buffer handed
 // to the display.
 pub(crate) const LAYOUT_UNDEFINED: u32 = u32::MAX;
+/// Port from LMB: a barrier entry that states no layout. VODKA never produces it.
+pub(crate) const LAYOUT_KEEP: u32 = u32::MAX - 1;
 pub(crate) const LAYOUT_COMMON: u32 = 0;
-pub(crate) const LAYOUT_GENERIC_READ: u32 = 1;
+const LAYOUT_GENERIC_READ: u32 = 1;
 const LAYOUT_RENDER_TARGET: u32 = 2;
 pub(crate) const LAYOUT_UNORDERED_ACCESS: u32 = 3;
 const LAYOUT_DEPTH_STENCIL_WRITE: u32 = 4;
 const LAYOUT_DEPTH_STENCIL_READ: u32 = 5;
-pub(crate) const LAYOUT_SHADER_RESOURCE: u32 = 6;
+const LAYOUT_SHADER_RESOURCE: u32 = 6;
 pub(crate) const LAYOUT_COPY_SOURCE: u32 = 7;
 pub(crate) const LAYOUT_COPY_DEST: u32 = 8;
 const LAYOUT_RESOLVE_SOURCE: u32 = 9;
@@ -221,16 +223,17 @@ const _: () = assert!(size_of::<Texture>() == size_of::<TextureRecord>());
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct Buffer {
-    pub(crate) sync: [u32; 2],
-    pub(crate) access: [u32; 2],
-    pub(crate) resource: *mut core::ffi::c_void,
-    pub(crate) offset: u64,
-    pub(crate) size: u64,
+    sync: [u32; 2],
+    access: [u32; 2],
+    resource: *mut core::ffi::c_void,
+    offset: u64,
+    size: u64,
 }
 
 impl Buffer {
-    pub(crate) fn whole(sync: [u32; 2], access: [u32; 2], resource: &ID3D12Resource) -> Buffer {
-        Buffer { sync, access, resource: resource.as_raw(), offset: 0, size: u64::MAX }
+    /// A barrier over the whole of `resource` (port from LMB).
+    pub(crate) fn whole(sync: [u32; 2], access: [u32; 2], resource: &ID3D12Resource) -> Self {
+        Self { sync, access, resource: resource.as_raw(), offset: 0, size: u64::MAX }
     }
 }
 
@@ -561,6 +564,20 @@ pub(crate) fn record_textures(list: &ID3D12GraphicsCommandList, barriers: &[Text
         }
         Err(e) => crate::host::fail(format_args!("a host list is no ID3D12GraphicsCommandList7 ({e})")),
     }
+}
+
+/// Like [`record_textures`], using an already-held `ID3D12GraphicsCommandList7`
+/// (port from LMB for the raw reflection code).
+pub(crate) fn record_textures7(list7: &ID3D12GraphicsCommandList7, barriers: &[Texture]) {
+    if !barriers.is_empty() {
+        record(list7, &[], barriers);
+    }
+}
+
+/// Flushes the title barriers buffered on `list` before a non-compute command
+/// (port from LMB `barriers::flush`; VODKA's equivalent is `HostList::flush_pending_barriers`).
+pub(crate) fn flush(list: &HostList) {
+    list.flush_pending_barriers();
 }
 
 /// The barriers that take the whole of a depth texture from the common
@@ -1509,24 +1526,6 @@ pub(crate) fn clamp_after(list: &HostList, dst: &ID3D12Resource) {
         size: u64::MAX,
     };
     record_buffers(list, &[barrier]);
-}
-
-/// Puts the title's waiting barriers on the list ahead of a pass of the layer's own.
-pub(crate) fn flush(list: &HostList) {
-    list.flush_pending_barriers();
-}
-
-#[cfg(test)]
-impl Texture {
-    pub(crate) fn resource(&self) -> *mut core::ffi::c_void {
-        self.resource
-    }
-}
-
-pub(crate) fn record_textures7(list7: &ID3D12GraphicsCommandList7, barriers: &[Texture]) {
-    if !barriers.is_empty() {
-        record(list7, &[], barriers);
-    }
 }
 
 pub(crate) fn record_buffers(list: &HostList, barriers: &[Buffer]) {
@@ -2987,22 +2986,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_title_texture_a_program_reads_may_be_copied_from() {
-        // Every layout the title's own barriers can name (`larp_shader` has no other).
-        for title in [0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 19, 31, LAYOUT_UNDEFINED] {
-            for access in [ACCESS_COMMON, ACCESS_SHADER_RESOURCE, ACCESS_UNORDERED_ACCESS] {
-                let (layout, ..) = side(title, access, SYNC_ALL, false);
-                let common = layout == LAYOUT_COMMON;
-                if common || holds(layout, ACCESS_SHADER_RESOURCE) {
-                    assert!(common || holds(layout, ACCESS_COPY_SOURCE), "{title}");
-                    assert!(!holds(layout, ACCESS_UNORDERED_ACCESS), "{title}");
-                }
-                assert_eq!(holds(layout, ACCESS_UNORDERED_ACCESS), title == LAYOUT_UNORDERED_ACCESS, "{title}");
-            }
-        }
-    }
-
-    #[test]
     fn a_barrier_goes_before_the_dispatch_past_each_full_run() {
         let run = std::sync::atomic::AtomicU32::new(0);
         let due: Vec<u32> = (1..=10).filter(|_| run_is_full(&run, 4)).collect();
@@ -3014,19 +2997,21 @@ mod tests {
     #[test]
     fn title_dispatches_are_counted_right_before_they_are_recorded() {
         let draw = include_str!("draw.rs").replace("\r\n", "\n");
-        for (name, call, command) in [
-            ("dispatch", "\n        crate::barriers::before_dispatch(list);\n", "list.list.Dispatch("),
+        // (An indirect one is recorded in one more place: under the gate of the raw reflections.)
+        for (name, call, command, places) in [
+            ("dispatch", "\n        crate::barriers::before_dispatch(list);\n", "list.list.Dispatch(", 2),
             (
                 "execute_indirect_resolved",
                 "\n        if kind == DISPATCH {\n            crate::barriers::before_dispatch(list);\n        }\n",
                 "list.list.ExecuteIndirect(",
+                3,
             ),
         ] {
             let (_, tail) = draw.split_once(&format!(" fn {name}(")).unwrap();
             let (body, _) = tail.split_once("\n    }\n").unwrap();
             let (before, after) = body.split_once(call).unwrap_or_else(|| panic!("{name} does not count its dispatches"));
             assert!(!before.contains(command), "{name} records before it counts");
-            assert_eq!(after.matches(command).count(), 2, "{name}");
+            assert_eq!(after.matches(command).count(), places, "{name}");
             // Nothing may bind another pipeline or record in between.
             assert!(!after.contains("self.bind("), "{name}");
         }

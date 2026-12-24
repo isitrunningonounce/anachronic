@@ -432,3 +432,16 @@ mod tests {
         assert_eq!(charges, [(crate::host::HITCH_RESIDENCY, 5000), (crate::host::HITCH_RESIDENCY, 300)]);
     }
 }
+
+/// Residency tier for a resource (port from LMB). VODKA sets no priorities here, so
+/// [`set_resource`] below does nothing; the tier is only a hint in LMB too.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Priority {
+    Critical,
+    Elevated,
+    Low,
+}
+
+/// LMB sets the WDDM residency priority of a committed resource. A hint only, and VODKA's
+/// `mips.rs` warns against priorities on placed resources, so this is a deliberate no-op.
+pub(crate) fn set_resource(_device: &ID3D12Device, _resource: &ID3D12Resource, _priority: Priority) {}

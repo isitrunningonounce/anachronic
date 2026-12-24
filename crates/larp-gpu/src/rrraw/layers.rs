@@ -169,7 +169,6 @@ RWTexture2D<uint> second_lit : register(u1);
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    RAW_GATE
     if (any(id.xy >= extent)) return;
 
     uint word = owners[id.xy];
@@ -177,7 +176,10 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (word == 0xffffffffu || (filled && count == 0u && (flags & 1u) != 0u)) return;
 
     float3 color = samples[id.xy].rgb;
-    if (!all(color > -65000.0 && color < 48.0)) color = 0.0;
+    // Bright sky in a glass or water layer stays bright: capped at 48 with its hue kept, not
+    // zeroed to black (larp-more-better#416). Not-a-number samples still count as nothing.
+    color = isnan(color) ? 0.0 : clamp(color, 0.0, 65504.0);
+    color *= 48.0 / max(48.0, max(color.r, max(color.g, color.b)));
     float scale = 1.0;
     if ((word & (1u << 31u)) != 0u) {
         uint tag = (word >> 24u) & 3u;

@@ -18,57 +18,76 @@ fn centered(canvas: &mut Canvas, rect: Rect, label: &str, style: TextStyle, colo
     canvas.text(Point::new(x, y), &label, style, colour);
 }
 
-/// The VODKA mark, a rounded square `size` wide.
-pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) {
-    // Keep the two closed paths in the original SVG's coordinates.
-    enum Edge {
-        Line(i16, i16),
-        Quad(i16, i16, i16, i16),
-    }
-    use Edge::{Line, Quad};
-    const SQUARE: &[Edge] = &[
-        Line(588, 630), Quad(588, 545, 673, 545), Line(863, 545), Quad(948, 545, 948, 630),
-        Line(948, 823), Quad(948, 908, 863, 908), Line(673, 908), Quad(588, 908, 588, 823),
-    ];
-    const GLYPH: &[Edge] = &[
-        Line(622, 644), Quad(615, 621, 636, 621), Line(690, 621), Quad(708, 621, 715, 640),
-        Line(766, 780), Line(825, 655), Quad(852, 585, 916, 612), Quad(929, 619, 922, 632),
-        Quad(858, 618, 835, 671), Quad(882, 637, 907, 666), Quad(868, 655, 814, 716),
-        Quad(865, 681, 893, 696), Quad(853, 696, 798, 766), Quad(830, 734, 875, 732),
-        Line(818, 841), Quad(807, 861, 790, 861), Line(749, 861), Quad(721, 861, 708, 831),
-    ];
-    const STEPS: usize = 8;
-    if !size.is_finite() || size <= 0.0 {
+/// The colours of the Anachronic logo from its top down: sky, pink, amber.
+const SKY: [Rgb; 3] = [Rgb::hex(0x2b60da), Rgb::hex(0xff4cb9), Rgb::hex(0xe6953e)];
+/// The launcher's fill for Play and the selected tab, from left to right.
+const DAWN: [Rgb; 3] = [Rgb::hex(0xff4cb9), Rgb::hex(0xff7a96), Rgb::hex(0xf0a04a)];
+/// The logo's width for each unit of its height.
+pub const LOGO_ASPECT: f32 = 1338.0 / 708.4;
+
+/// The colour at `at` (0 to 1) along three evenly spaced ones.
+fn shade(colours: [Rgb; 3], at: f32) -> Rgb {
+    let at = at.clamp(0.0, 1.0) * 2.0;
+    if at < 1.0 { colours[0].mix(colours[1], at) } else { colours[1].mix(colours[2], at - 1.0) }
+}
+
+/// Draws once for each row of pixels in `rect`, shaded from its top down.
+fn shaded_rows(canvas: &mut Canvas, rect: Rect, colours: [Rgb; 3], mut draw: impl FnMut(&mut Canvas, Rgb)) {
+    let rows = (rect.height * canvas.scale()).ceil();
+    if !rows.is_finite() || rows < 1.0 {
         return;
     }
-    // viewBox="588 545 360 363", centred in a square viewport.
-    let scale = size / 363.0;
-    let point = |x, y| Point::new(at.x + (f32::from(x) - 586.5) * scale, at.y + (f32::from(y) - 545.0) * scale);
-    let mut points = Vec::with_capacity(GLYPH.len() * STEPS);
-    for (path, colour) in [(SQUARE, theme.accent), (GLYPH, theme.on_accent)] {
-        points.clear();
-        let mut start = at;
-        for edge in path {
-            match *edge {
-                Line(x, y) => {
-                    start = point(x, y);
-                    points.push(start);
-                }
-                Quad(cx, cy, x, y) => {
-                    let control = point(cx, cy);
-                    let end = point(x, y);
-                    for i in 1..=STEPS {
-                        let t = i as f32 / STEPS as f32;
-                        let u = 1.0 - t;
-                        let quad = |a, b, c| u * u * a + 2.0 * u * t * b + t * t * c;
-                        points.push(Point::new(quad(start.x, control.x, end.x), quad(start.y, control.y, end.y)));
-                    }
-                    start = end;
-                }
-            }
-        }
-        canvas.polygon(&points, colour);
+    let rows = rows.min(512.0) as usize;
+    let height = rect.height / rows as f32;
+    for row in 0..rows {
+        // The first and last band also take what antialiasing leaves outside.
+        let top = rect.y + row as f32 * height - if row == 0 { 2.0 } else { 0.0 };
+        let bottom = rect.y + (row + 1) as f32 * height + if row + 1 == rows { 2.0 } else { 0.0 };
+        let colour = shade(colours, (row as f32 + 0.5) / rows as f32);
+        canvas.clipped(Rect::new(rect.x - 2.0, top, rect.width + 4.0, bottom - top), |c| draw(c, colour));
     }
+}
+
+/// The Anachronic mark, `height` tall and [`LOGO_ASPECT`] times as wide: an A
+/// in the theme's text colour, then V and I in the sky's colours.
+pub fn logo(canvas: &mut Canvas, theme: &Theme, at: Point, height: f32) {
+    // The coordinates of launcher/public/brand/AVI.svg. The A's outline runs
+    // on into its hole, the other way round.
+    const A: &[(f32, f32)] = &[
+        (-23.7, 45.8), (318.3, 754.2), (146.3, 754.2), (96.1, 650.2), (-143.5, 650.2), (-193.7, 754.2),
+        (-365.7, 754.2), (-23.7, 45.8), (-23.7, 402.1), (-99.1, 558.2), (51.7, 558.2), (-23.7, 402.1),
+    ];
+    const V: &[(f32, f32)] =
+        &[(38.3, 45.8), (273.0, 45.8), (368.8, 244.2), (464.5, 45.8), (699.2, 45.8), (368.8, 730.2)];
+    const I: &[(f32, f32)] = &[(738.0, 45.8), (972.3, 45.8), (972.3, 754.2), (738.0, 754.2)];
+    if !height.is_finite() || height <= 0.0 {
+        return;
+    }
+    let scale = height / 708.4;
+    let place = |path: &[(f32, f32)]| -> Vec<Point> {
+        path.iter().map(|&(x, y)| Point::new(at.x + (x + 365.7) * scale, at.y + (y - 45.8) * scale)).collect()
+    };
+    canvas.polygon(&place(A), theme.fg);
+    let (v, i) = (place(V), place(I));
+    shaded_rows(canvas, Rect::new(at.x, at.y, height * LOGO_ASPECT, height), SKY, |c, colour| {
+        c.polygon(&v, colour);
+        c.polygon(&i, colour);
+    });
+}
+
+/// The name beside the logo, its left and middle at `at`; its width.
+pub fn wordmark(canvas: &mut Canvas, theme: &Theme, at: Point, size: f32) -> f32 {
+    const LETTERS: [Rgb; 3] = [Rgb::hex(0x6f9bff), Rgb::hex(0xff4cb9), Rgb::hex(0xf0a04a)];
+    let style = TextStyle::new(Face::Heading, size);
+    let base = text::baseline(at.y, style);
+    let first = canvas.text(Point::new(at.x, base), "A", style, theme.fg);
+    let rest = "NACHRONIC";
+    let width = text::measure(rest, style);
+    // Capitals stand about 0.7 of the size above the baseline.
+    shaded_rows(canvas, Rect::new(at.x + first, base - size * 0.7, width, size * 0.7), LETTERS, |c, colour| {
+        c.text(Point::new(at.x + first, base), rest, style, colour);
+    });
+    first + width
 }
 
 const CAP_STYLE: TextStyle = TextStyle::new(Face::SemiBold, 12.0);
@@ -144,7 +163,19 @@ const SLAB_HIGHLIGHT: f32 = 0.24;
 
 /// A leaning accent slab, the mark of what is chosen.
 pub fn accent_slab(canvas: &mut Canvas, theme: &Theme, rect: Rect) {
-    canvas.slab(rect, SLAB_RADIUS, theme.accent.mix(WHITE, SLAB_HIGHLIGHT), theme.accent);
+    // Like the launcher: a custom accent or another palette keeps a plain slab.
+    if theme.accent != Theme::EMBER.accent {
+        canvas.slab(rect, SLAB_RADIUS, theme.accent.mix(WHITE, SLAB_HIGHLIGHT), theme.accent);
+        return;
+    }
+    const BANDS: usize = 32;
+    let (left, width) = (rect.x - rect.height, rect.width + 2.0 * rect.height);
+    for band in 0..BANDS {
+        let x = left + width * band as f32 / BANDS as f32;
+        let colour = shade(DAWN, (x + width / BANDS as f32 / 2.0 - rect.x) / rect.width);
+        let strip = Rect::new(x, rect.y - 2.0, width / BANDS as f32, rect.height + 4.0);
+        canvas.clipped(strip, |c| c.slab(rect, SLAB_RADIUS, colour, colour));
+    }
 }
 
 const STEP_ARROW: f32 = 34.0;

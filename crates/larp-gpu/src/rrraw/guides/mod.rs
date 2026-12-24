@@ -7,9 +7,6 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use super::energy::{GUIDES_READ, ReadView, WriteView, check_extent, check_texture};
 use super::hit::Camera;
 
-/// The layout of [`GUIDES_READ`].
-pub(super) const GUIDES_READ_LAYOUT: u32 = crate::barriers::LAYOUT_SHADER_RESOURCE;
-
 pub(crate) mod glass;
 pub(crate) mod specular_motion;
 pub(crate) mod surfaces;
@@ -38,7 +35,7 @@ pub(crate) struct Chain<'a> {
     pub targets: Targets<'a>,
     pub render: [u32; 2],
     pub jitter: [f32; 2],
-    pub serial: u64,
+    pub serial: u16,
     pub water: Option<water::Inputs<'a>>,
     pub glass: Option<glass::Inputs<'a>>,
     pub motion: Option<ChainMotion<'a>>,
@@ -87,6 +84,10 @@ pub(crate) fn record_chain<'a>(
         jitter,
         serial,
     )?;
+    let water_gate = water.as_ref().and_then(|water| water.gate);
+    // A skipped glass pass leaves the reflector depth unwritten, and the specular motion reads it.
+    let glass = glass.filter(|glass| glass.gate.is_none() || motion.is_none());
+    let glass_gate = glass.as_ref().and_then(|glass| glass.gate);
     let water = water
         .map(|water| water::plan(water, targets, render, camera))
         .transpose()?;
@@ -123,7 +124,7 @@ pub(crate) fn record_chain<'a>(
         .transpose()?;
 
     distance.record(list);
-    record_layers(list, water, glass);
+    record_layers(list, water.map(|water| (water, water_gate)), glass.map(|glass| (glass, glass_gate)));
     if let Some(motion) = motion {
         motion.record(list);
     }
@@ -136,14 +137,27 @@ pub(crate) fn record_chain<'a>(
 
 fn record_layers(
     list: &crate::host::HostList,
-    water: Option<super::energy::Prepared<'_, 6, 3, 18>>,
-    glass: Option<glass::Plan<'_>>,
+    water: Option<(super::energy::Prepared<'_, 6, 3, 18>, Option<&ID3D12Resource>)>,
+    glass: Option<(glass::Plan<'_>, Option<&ID3D12Resource>)>,
 ) {
-    if let Some(water) = water {
-        water.record(list);
+    if let Some((water, gate)) = water {
+        predicated(list, gate, || water.record(list));
     }
-    if let Some(glass) = glass {
-        glass.record(list);
+    if let Some((glass, gate)) = glass {
+        predicated(list, gate, || glass.record(list));
+    }
+}
+
+/// Records `record` under the predicate word of the title's indirect dispatch the layer came from:
+/// where that dispatch ran no groups, its layer holds an older frame and the pass is skipped.
+/// Predication leaves barriers alone; only the pass's dispatch is suppressed.
+fn predicated(list: &crate::host::HostList, gate: Option<&ID3D12Resource>, record: impl FnOnce()) {
+    if let Some(gate) = gate {
+        unsafe { list.list.SetPredication(gate, 0, D3D12_PREDICATION_OP_EQUAL_ZERO) };
+    }
+    record();
+    if gate.is_some() {
+        unsafe { list.list.SetPredication(None::<&ID3D12Resource>, 0, D3D12_PREDICATION_OP_EQUAL_ZERO) };
     }
 }
 
@@ -190,88 +204,71 @@ fn ray_views<'a>(
     ])
 }
 
-/// A texture a pass writes, of the last render size asked for. `R` is one of tests.
-struct Target<R = ID3D12Resource> {
-    what: &'static str,
-    made: Mutex<Option<([u32; 2], R)>>,
-}
+struct Target(Mutex<Option<([u32; 2], ID3D12Resource)>>);
 
-impl<R: Clone> Target<R> {
-    const fn new(what: &'static str) -> Self {
-        Self { what, made: Mutex::new(None) }
+impl Target {
+    const fn new() -> Self {
+        Self(Mutex::new(None))
     }
 
     fn clear(&self) {
-        self.made.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
 
-    /// `make`: asked once at a render size, whether or not it works, until the raw reflections
-    /// start over ([`super::made_once`]).
-    fn acquire_with(
-        &self,
-        render: [u32; 2],
-        format: DXGI_FORMAT,
-        make: impl FnOnce() -> Result<R, &'static str>,
-    ) -> Result<R, &'static str> {
-        check_extent(render)?;
-        let mut target = self.made.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((size, resource)) = &*target
-            && *size == render
-        {
-            return Ok(resource.clone());
-        }
-        let resource = super::made_once(self.what, render, format, make)?;
-        *target = Some((render, resource.clone()));
-        Ok(resource)
-    }
-}
-
-impl Target {
     fn acquire(
         &self,
         render: [u32; 2],
         format: DXGI_FORMAT,
     ) -> Result<ID3D12Resource, &'static str> {
-        self.acquire_with(render, format, || make_target(render, format))
+        check_extent(render)?;
+        let mut target = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((size, resource)) = &*target
+            && *size == render
+        {
+            return Ok(resource.clone());
+        }
+        let host = crate::host::host().ok_or("raw reflection guide target has no device")?;
+        let desc = D3D12_RESOURCE_DESC {
+            Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+            Width: u64::from(render[0]),
+            Height: render[1],
+            DepthOrArraySize: 1,
+            MipLevels: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+            ..Default::default()
+        };
+        let heap = D3D12_HEAP_PROPERTIES {
+            Type: D3D12_HEAP_TYPE_DEFAULT,
+            ..Default::default()
+        };
+        let mut resource = None;
+        unsafe {
+            host.device.CreateCommittedResource(
+                &heap,
+                D3D12_HEAP_FLAG_NONE,
+                &desc,
+                GUIDES_READ,
+                None,
+                &mut resource,
+            )
+        }
+        .map_err(|_| "raw reflection guide target creation failed")?;
+        let resource =
+            resource.ok_or("raw reflection guide target creation returned no resource")?;
+        crate::hostmem::committed(crate::hostmem::Pool::Sharpen, &heap, &resource);
+        crate::residency::set_resource(
+            &host.device,
+            &resource,
+            crate::residency::Priority::Critical,
+        );
+        *target = Some((render, resource.clone()));
+        Ok(resource)
     }
-}
-
-fn make_target(render: [u32; 2], format: DXGI_FORMAT) -> Result<ID3D12Resource, &'static str> {
-    let host = crate::host::host().ok_or("raw reflection guide target has no device")?;
-    let desc = D3D12_RESOURCE_DESC {
-        Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-        Width: u64::from(render[0]),
-        Height: render[1],
-        DepthOrArraySize: 1,
-        MipLevels: 1,
-        Format: format,
-        SampleDesc: DXGI_SAMPLE_DESC {
-            Count: 1,
-            Quality: 0,
-        },
-        Flags: D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
-        ..Default::default()
-    };
-    let heap = D3D12_HEAP_PROPERTIES {
-        Type: D3D12_HEAP_TYPE_DEFAULT,
-        ..Default::default()
-    };
-    let mut resource = None;
-    unsafe {
-        host.device.CreateCommittedResource(
-            &heap,
-            D3D12_HEAP_FLAG_NONE,
-            &desc,
-            GUIDES_READ,
-            None,
-            &mut resource,
-        )
-    }
-    .map_err(|_| "raw reflection guide target creation failed")?;
-    let resource =
-        resource.ok_or("raw reflection guide target creation returned no resource")?;
-    crate::hostmem::committed(crate::hostmem::Pool::RayReconstruction, &heap, &resource);
-    Ok(resource)
 }
 
 const SURFACE: &str = r#"
@@ -317,40 +314,6 @@ static const int2 neighbors[24] = {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The reflector and the motion are asked for at every frame.
-    #[test]
-    fn a_target_that_could_not_be_made_is_tried_once_a_size_until_they_start_over() {
-        if !super::super::state::tests::alone("LARP_TEST_RR_RAW_TARGETS", &[]) {
-            return;
-        }
-        let tries = std::cell::Cell::new(0);
-        let target = Target::<u32>::new("a test's target");
-        let other = Target::<u32>::new("another");
-        let ask = |target: &Target<u32>, size, made: Result<u32, &'static str>| {
-            target.acquire_with(size, DXGI_FORMAT_R16G16_FLOAT, || {
-                tries.set(tries.get() + 1);
-                made
-            })
-        };
-        let (small, large) = ([1280, 720], [2560, 1440]);
-        assert_eq!(ask(&target, large, Err("no memory")), Err("no memory"));
-        for _ in 0..500 {
-            assert!(ask(&target, large, Ok(9)).is_err());
-        }
-        assert_eq!(tries.get(), 1);
-        assert_eq!(ask(&other, large, Ok(7)), Ok(7), "another one is not held back by it");
-        for _ in 0..3 {
-            assert_eq!(ask(&target, small, Ok(1)), Ok(1), "another render size");
-        }
-        assert_eq!(tries.get(), 3, "and what was made is kept");
-        assert!(ask(&target, large, Ok(2)).is_err(), "back at the size that failed");
-        assert_eq!((tries.get(), ask(&target, small, Ok(3))), (3, Ok(1)), "which costs the one there is nothing");
-        // Teardown, or the start at another render size.
-        super::super::drop_held();
-        target.clear();
-        assert_eq!((ask(&target, large, Ok(4)), tries.get()), (Ok(4), 4));
-    }
 
     pub(super) fn camera() -> Camera {
         let identity =
@@ -424,6 +387,7 @@ mod tests {
                 owners: None,
                 grid: if rejected == "water" { [2, 2] } else { render },
                 roughness_bias: Constants::Cpu(0.0),
+                gate: None,
             };
             let glass = glass::Inputs {
                 layer: if rejected == "glass" { &depth } else { &layer },
@@ -432,6 +396,7 @@ mod tests {
                 owners: None,
                 grid: render,
                 diffuse_albedo: &albedo,
+                gate: None,
             };
             let motion = ChainMotion {
                 primary_motion: &primary_motion,
@@ -514,6 +479,7 @@ mod tests {
             owners: None,
             grid: render,
             roughness_bias: Constants::Cpu(0.0),
+            gate: None,
         });
         let glass = with_glass.then(|| glass::Inputs {
             layer: &layer,
@@ -522,6 +488,7 @@ mod tests {
             owners: None,
             grid: render,
             diffuse_albedo: &albedo,
+            gate: None,
         });
         let camera = camera();
         let targets = Targets {
@@ -533,7 +500,7 @@ mod tests {
         let water = water.map(|water| water::plan(water, targets, render, &camera).unwrap());
         let glass = glass
             .map(|glass| glass::plan_into(glass, targets, render, &camera, &reflector).unwrap());
-        record_layers(&list, water, glass);
+        record_layers(&list, water.map(|water| (water, None)), glass.map(|glass| (glass, None)));
         let upload = std::mem::replace(&mut f.list, list.list.clone());
         let read = [
             f.read(&specular, 8, GUIDES_READ),

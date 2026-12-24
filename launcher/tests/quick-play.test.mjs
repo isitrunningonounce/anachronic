@@ -66,7 +66,7 @@ test('an exit during UI startup wins over an active snapshot, with no dropped or
   assert.deepEqual((await open(null)).chrome, [])
 })
 
-test('Dawn waits for bootstrap even after the animation and a slow startup', () => {
+test('the splash waits for bootstrap even after the animation and a slow startup', () => {
   const functions = ['startBootSplash', 'scheduleSplashDismiss', 'dismissSplashNow', 'playBrandIntro']
   const handlers = statements.filter(node => ts.isFunctionDeclaration(node) && functions.includes(node.name?.text))
   let now = 0

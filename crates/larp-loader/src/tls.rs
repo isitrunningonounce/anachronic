@@ -24,6 +24,40 @@ const TLS64_ADDRESS_OF_INDEX: usize = 16;
 const LOAD_LEN: usize = 9;
 const THUNK_SIZE: usize = 32;
 
+/// What [`redirect`] rewrote, sorted by address (port from LMB, for the title-side hooks that need
+/// the code as the image held it).
+static REWRITES: std::sync::Mutex<Vec<Rewrite>> = std::sync::Mutex::new(Vec::new());
+
+/// One load [`redirect`] changed: the bytes it found at `at` and the bytes it wrote there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rewrite {
+    pub at: usize,
+    pub original: Box<[u8]>,
+    pub written: Box<[u8]>,
+}
+
+/// `live` (mapped at `at`) with every run of the sorted `log` whose written bytes still stand put
+/// back to its original bytes (port from LMB).
+pub fn before_rewrites(at: usize, live: &[u8], log: &[Rewrite]) -> Vec<u8> {
+    let end = at + live.len();
+    let mut view = live.to_vec();
+    let first = log.partition_point(|r| r.at + r.written.len() <= at);
+    for r in log[first..].iter().take_while(|r| r.at < end) {
+        let (lo, hi) = (r.at.max(at), (r.at + r.written.len()).min(end));
+        let (logged, here) = (lo - r.at..hi - r.at, lo - at..hi - at);
+        if live[here.clone()] == r.written[logged.clone()] {
+            view[here].copy_from_slice(&r.original[logged]);
+        }
+    }
+    view
+}
+
+/// The title's code at `at` as its image held it before [`redirect`] rewrote its TLS loads, read
+/// from the `live` bytes there (port from LMB).
+pub fn title_code_before_tls(at: usize, live: &[u8]) -> Vec<u8> {
+    before_rewrites(at, live, &REWRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+}
+
 /// The TLS index the OS gave the title's image (`u32::MAX`: none yet).
 static TITLE_INDEX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
 
@@ -56,6 +90,7 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
     }
     let thunks = thunks(near(base, info.size_of_image as usize)?, index)?;
     let mut patched = 0;
+    let mut log: Vec<Rewrite> = Vec::new();
     for section in info
         .sections
         .iter()
@@ -73,13 +108,15 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
         }
         // SAFETY: writable now, and no title code runs yet.
         let code = unsafe { std::slice::from_raw_parts_mut(start as *mut u8, len) };
-        patched += patch(code, start, thunks);
+        patched += patch(code, start, thunks, &mut log);
         // SAFETY: restoring the protection we changed; flushing our own code.
         unsafe {
             VirtualProtect(start as _, len, old, &mut old);
             FlushInstructionCache(GetCurrentProcess(), start as _, len);
         }
     }
+    log.sort_unstable_by_key(|r| r.at);
+    *REWRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = log;
     // SAFETY: see `index_at`; `.data` is writable.
     unsafe { index_at.write(0) };
     tracing::debug!(index, patched, "static TLS: redirected");
@@ -88,7 +125,15 @@ pub(crate) unsafe fn redirect(base: usize, info: &ImageInfo) -> Result<usize> {
 
 /// Rewrites each `mov r64, gs:[0x58]` in `code` (at address `at`) as
 /// `call thunks[r]; nop4`. `thunks` must be within 2 GiB of `code`.
-fn patch(code: &mut [u8], at: usize, thunks: usize) -> usize {
+/// Rewrites every `mov r64, gs:[0x58]` in `code` (mapped at `at`) as a call into `thunks`, as the
+/// zero-index redirect does, and returns the loads patched with the runs it changed (port from LMB).
+pub fn redirect_loads(code: &mut [u8], at: usize, thunks: usize) -> Result<(usize, Vec<Rewrite>)> {
+    let mut log = Vec::new();
+    let patched = patch(code, at, thunks, &mut log);
+    Ok((patched, log))
+}
+
+fn patch(code: &mut [u8], at: usize, thunks: usize, log: &mut Vec<Rewrite>) -> usize {
     let mut count = 0;
     let mut i = 0;
     while i + LOAD_LEN <= code.len() {
@@ -105,10 +150,12 @@ fn patch(code: &mut [u8], at: usize, thunks: usize) -> usize {
             && c[4..] == [0x25, 0x58, 0, 0, 0]
             && reg != 4
         {
+            let original: Box<[u8]> = code[i..i + LOAD_LEN].into();
             let rel = (thunks + reg * THUNK_SIZE) as i64 - (at + i + 5) as i64;
             code[i] = 0xE8;
             code[i + 1..i + 5].copy_from_slice(&(rel as i32).to_le_bytes());
             code[i + 5..i + 9].copy_from_slice(&[0x0F, 0x1F, 0x40, 0x00]);
+            log.push(Rewrite { at: at + i, original, written: code[i..i + LOAD_LEN].into() });
             count += 1;
             i += LOAD_LEN;
         } else {

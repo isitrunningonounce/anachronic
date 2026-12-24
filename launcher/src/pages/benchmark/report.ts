@@ -1,3 +1,5 @@
+import { BRAND } from '../../i18n'
+import { MARK_A, MARK_SKY, MARK_VI, MARK_VIEW } from '../../brand'
 import type { BenchmarkRun, BenchmarkSummary } from '../../api/benchmark'
 import virageIcon from '../../assets/virage-icon.png'
 
@@ -30,14 +32,14 @@ function palette() {
   const style = getComputedStyle(document.documentElement)
   const token = (name: string, fallback: string) => style.getPropertyValue(name).trim() || fallback
   return {
-    bg: token('--bg', '#0c0b0a'),
-    raised: token('--bg-elevated', '#141210'),
-    surface: token('--surface', '#1c1917'),
-    border: token('--border', '#2a2522'),
-    fg: token('--fg', '#f5f2ee'),
-    muted: token('--fg-muted', '#a89f96'),
-    subtle: token('--fg-subtle', '#736a62'),
-    accent: token('--accent', '#f97316'),
+    bg: token('--bg', '#0c0d1b'),
+    raised: token('--bg-elevated', '#15162b'),
+    surface: token('--surface', '#1f1f38'),
+    border: token('--border', '#2e2e54'),
+    fg: token('--fg', '#f8f4ff'),
+    muted: token('--fg-muted', '#bcb5dc'),
+    subtle: token('--fg-subtle', '#827ca9'),
+    accent: token('--accent', '#ff4cb9'),
     display: token('--font-display', '"Segoe UI Variable Display", "Segoe UI", sans-serif'),
     sans: token('--font-sans', '"Segoe UI", sans-serif'),
   }
@@ -98,20 +100,22 @@ export async function renderReport(
   ctx.fillStyle = theme.accent
   ctx.fillRect(0, 0, WIDTH, 4)
 
-  // Header: VODKA's mark and name, then the title.
-  const mark = 56
-  // The same mark as the launcher title bar: a rounded square with the V cut out.
+  // Header: the logo and name, then the title.
+  const markHeight = 56
+  const markScale = markHeight / MARK_VIEW.height
   ctx.save()
   ctx.translate(MARGIN, 36)
-  ctx.scale(mark / 363, mark / 363)
-  ctx.translate(-588, -545)
-  const square = new Path2D('M588 630Q588 545 673 545H863Q948 545 948 630V823Q948 908 863 908H673Q588 908 588 823Z')
-  square.addPath(new Path2D('M622 644Q615 621 636 621H690Q708 621 715 640L766 780L825 655Q852 585 916 612Q929 619 922 632Q858 618 835 671Q882 637 907 666Q868 655 814 716Q865 681 893 696Q853 696 798 766Q830 734 875 732L818 841Q807 861 790 861H749Q721 861 708 831Z'))
-  ctx.fillStyle = theme.accent
-  ctx.fill(square, 'evenodd')
+  ctx.scale(markScale, markScale)
+  ctx.translate(-MARK_VIEW.x, -MARK_VIEW.y)
+  const sky = ctx.createLinearGradient(0, 46, 0, 754)
+  for (const [at, color] of MARK_SKY) sky.addColorStop(at, color)
+  ctx.fillStyle = sky
+  ctx.fill(new Path2D(MARK_VI))
+  ctx.fillStyle = theme.fg
+  ctx.fill(new Path2D(MARK_A), 'evenodd')
   ctx.restore()
-  const headX = MARGIN + mark + 14
-  text('VODKA', headX, 66, `700 30px ${theme.display}`, theme.fg)
+  const headX = MARGIN + MARK_VIEW.width * markScale + 14
+  text(BRAND, headX, 66, `700 30px ${theme.display}`, theme.fg)
   text(`${locale.title} · ${locale.track}`, headX, 96, `600 20px ${theme.display}`, theme.muted)
 
   // Run cards on the left.
@@ -133,7 +137,7 @@ export async function renderReport(
     text(`${locale.number(fps)} FPS`, x, y + 74, `700 32px ${theme.display}`, color)
     text(`P95  ${locale.number(p95)} ms`, x + 260, y + 72, `600 18px ${theme.sans}`, theme.fg)
     text(`P99  ${locale.number(p99)} ms`, x + 450, y + 72, `600 18px ${theme.sans}`, theme.fg)
-    const meta = [`VODKA ${run.vodka}`, `VIrage ${run.virage}`, ...(run.adapter ? [run.adapter] : [])]
+    const meta = [`${BRAND} ${run.vodka}`, `VIrage ${run.virage}`, ...(run.adapter ? [run.adapter] : [])]
     // Shrink the type until the settings and versions fit the card: nothing is cut.
     let size = 16
     let settings: string[] = []

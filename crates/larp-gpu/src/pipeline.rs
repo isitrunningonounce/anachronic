@@ -127,6 +127,10 @@ pub(crate) struct Shader {
     unreplaced: OnceLock<Option<Translated>>,
     /// A pixel program's quad mask variant ([`Shader::quad_translated`]).
     quad: OnceLock<Option<Translated>>,
+    // rr-raw:begin
+    /// The raw reflection sibling for the boot `keep` mask ([`Shader::rr_raw_translated`]).
+    rr_raw: OnceLock<Option<Translated>>,
+    // rr-raw:end
 }
 
 impl std::fmt::Debug for Shader {
@@ -237,6 +241,9 @@ fn shared_shader(stage: &'static str, full: blake3::Hash, bytes: Cow<'_, [u8]>) 
                 },
                 unreplaced: OnceLock::new(),
                 quad: OnceLock::new(),
+                // rr-raw:begin
+                rr_raw: OnceLock::new(),
+                // rr-raw:end
             });
             entry.insert(Arc::clone(&shader));
             shader
@@ -1659,7 +1666,6 @@ pub(crate) mod inline_cs {
     }
 }
 
-pub(crate) mod rr_raw;
 pub(crate) mod inline_v2;
 
 /// A translated shader and the console resources its code reads.
@@ -1999,6 +2005,40 @@ impl Shader {
         })
     }
 
+    // rr-raw:begin
+    /// The raw reflection program hash if the translator has rewrites for it.
+    pub(crate) fn rr_raw_program(&self) -> Option<u64> {
+        let hash = u64::from_str_radix(&self.hash, 16).ok()?;
+        larp_shader::emit::rr_raw(hash).then_some(hash)
+    }
+
+    /// The raw variant for the current boot `keep` mask.
+    pub(crate) fn rr_raw_translated(&self) -> Option<&Translated> {
+        timed(&self.rr_raw, || self.rr_raw_translated_for(crate::rrraw::state::boot_keep())).map(|b| &*b)
+    }
+
+    /// The raw variant for `keep`, made fresh (not stored).
+    pub(crate) fn rr_raw_translated_for(&self, keep: u16) -> Option<Translated> {
+        if self.container.is_empty() {
+            return None;
+        }
+        self.rr_raw_program()?;
+        let zone = larp_tracy::zone!("shader translation (rr raw variant)", "{}", self.hash);
+        let done = translate_raw(&self.container, keep);
+        drop(zone);
+        match done {
+            Ok(mut t) => {
+                t.store_dxil();
+                Some(t)
+            }
+            Err(e) => {
+                tracing::warn!(hash = %self.hash, keep, error = %e, "rr raw variant: does not translate, the stock program stays bound");
+                None
+            }
+        }
+    }
+
+    // rr-raw:end
     /// A pixel program's quad mask variant, made on first use: its translation
     /// that begins by killing the pixels the draw's quad sample mask leaves out
     /// and is depth-tested after it runs
@@ -2160,6 +2200,9 @@ pub(crate) fn quad_mask_stage(first: &Shader) -> Option<Arc<Shader>> {
         compile_started: Default::default(),
         unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
+        // rr-raw:begin
+        rr_raw: OnceLock::new(),
+        // rr-raw:end
     }))
 }
 
@@ -2294,6 +2337,22 @@ fn translate(
     Ok(native_half(host, programs))
 }
 
+// rr-raw:begin
+/// The raw reflection translation of `container` for `keep` (no quad, no promotion variants).
+fn translate_raw(container: &[u8], keep: u16) -> Result<Translated, String> {
+    use larp_shader::{Container, FourCC};
+    crate::descriptor::host::probe_view_limit();
+    let c = Container::parse(container).map_err(|e| e.to_string())?;
+    let programs = match c.part(FourCC::DXIL) {
+        Some(part) => larp_shader::native_programs(part.data).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    // (Not through the shader cache, whose keys cover its own source: the five take a moment at a start.)
+    let host = larp_shader::emit::translate_rr_raw(container, larp_shader::emit::RrRaw { keep }).map_err(|e| e.to_string())?;
+    Ok(native_half(host, programs))
+}
+
+// rr-raw:end
 /// [`Translated`] of `host` and the console programs of its container.
 fn native_half(host: larp_shader::emit::HostShader, programs: Vec<larp_shader::NativeProgram>) -> Translated {
     use larp_shader::HwStage;
@@ -2836,6 +2895,9 @@ pub(crate) mod host;
 pub(crate) mod samplers;
 pub(crate) mod headroom;
 mod make;
+// rr-raw:begin
+pub(crate) mod rawsibling;
+// rr-raw:end
 mod manifest;
 
 pub use host::compiler_guard::with_offline_shader;
@@ -3179,7 +3241,7 @@ mod shed_tests {
         let _ = translated.set(normal);
         let quad_lock = OnceLock::new();
         let _ = quad_lock.set(quad);
-        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock }
+        Shader { stage, hash: "0123456789abcdef".to_owned(), cull: false, container: container.to_vec(), builder_spilled: OnceLock::new(), translated, compile_started: Default::default(), unreplaced: OnceLock::new(), quad: quad_lock, rr_raw: OnceLock::new() }
     }
     fn rebalance(t: &Translated) {
         if let Some(bytes) = t.dxil.lock().unwrap().take() {

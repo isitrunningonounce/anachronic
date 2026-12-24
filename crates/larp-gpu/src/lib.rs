@@ -59,7 +59,9 @@ pub mod dlss;
 pub mod dlssfg;
 pub mod framewarp;
 pub mod rr;
+pub mod rrhit;
 pub mod rrraw;
+pub use host::adapter_info;
 pub(crate) mod mip_bias;
 pub mod ffx;
 pub mod fsr;
@@ -99,6 +101,8 @@ mod hairtables;
 mod halves;
 mod host;
 mod indirect;
+pub use indirect::ask_full_res_rays;
+pub use rt::ask_large_pool;
 pub mod list;
 #[cfg(feature = "diagnostics")]
 mod loopreport;

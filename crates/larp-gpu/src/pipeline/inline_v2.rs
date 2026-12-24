@@ -300,14 +300,31 @@ fn plan(base: &HostShader, x: Choice) -> Option<(HostShader, Vec<Move>)> {
     Some((s, moved))
 }
 
+/// `text` without the marked raw reflection blocks: they are no part of the v1 pass.
+fn without_raw(text: &str) -> String {
+    let mut inside = false;
+    text.split_inclusive('\n')
+        .filter(|line| match line.trim() {
+            "// rr-raw:begin" => {
+                inside = true;
+                false
+            }
+            "// rr-raw:end" => {
+                inside = false;
+                false
+            }
+            _ => !inside,
+        })
+        .collect::<String>()
+        .replace("quad: quad_lock, rr_raw: OnceLock::new() }", "quad: quad_lock }")
+}
+
 // v1 keyed the entire parent file. Omit just the v2 wiring when computing
 // that legacy fingerprint. Changes to the v1 pass still invalidate it.
 pub(super) fn legacy_pass() -> blake3::Hash {
     let source = include_str!("../pipeline.rs");
     let crlf = source.contains("\r\n");
-    let s = source
-        .replace("\r\n", "\n")
-        .replace("pub(crate) mod rr_raw;\n", "")
+    let s = without_raw(&source.replace("\r\n", "\n"))
         .replace(
             "super::inline_v2::legacy_pass()",
             r#"blake3::hash(include_bytes!("pipeline.rs"))"#,
@@ -641,6 +658,7 @@ fn owned(shader: &Shader, t: &Translated, mut host: HostShader) -> Arc<Shader> {
         translated: OnceLock::from(Some(selected)),
         unreplaced: OnceLock::new(),
         quad: OnceLock::new(),
+        rr_raw: OnceLock::new(),
     })
 }
 

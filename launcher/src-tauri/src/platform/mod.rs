@@ -61,8 +61,9 @@ pub(crate) struct Capabilities {
 pub(crate) fn capabilities(base: &Path, c: &Config) -> Capabilities {
     let root = c.paths.larp_exe.parent().map(Path::to_owned);
     let facts = Capabilities {
-        update_mode: "automatic",
-        archive: "vodka-win64.zip",
+        // Never offer the original project's releases as an update to this build.
+        update_mode: "manual",
+        archive: "Anachronic-win64.zip",
         profile: true,
         agility: true,
         shortcut: true,

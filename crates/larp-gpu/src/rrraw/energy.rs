@@ -340,14 +340,9 @@ impl Drop for DescriptorSlot {
 
 pub(super) struct ComputePass {
     device: ID3D12Device,
-    plain: Pipeline,
-    gated: Option<Pipeline>,
-    ring: Arc<DescriptorRing>,
-}
-
-struct Pipeline {
     root: ID3D12RootSignature,
     pso: ID3D12PipelineState,
+    ring: Arc<DescriptorRing>,
 }
 
 pub(super) fn cached_pass(
@@ -410,30 +405,7 @@ impl ComputePass {
         helpers: &str,
         source: &str,
     ) -> Result<Self, &'static str> {
-        let plain = Pipeline::new(device, root, helpers, source, false)?;
-        let gated = crate::vendor::runs_under_wine()
-            .then(|| Pipeline::new(device, root, helpers, source, true))
-            .transpose()?;
-        Ok(Self { device: device.clone(), plain, gated, ring })
-    }
-}
-
-impl Pipeline {
-    fn new(
-        device: &ID3D12Device,
-        root: &str,
-        helpers: &str,
-        source: &str,
-        gated: bool,
-    ) -> Result<Self, &'static str> {
-        // A CBV gives the entire group the same decision before any write or
-        // group barrier. Direct work needs neither a dummy binding nor a load.
-        let (extra, guard) = if gated {
-            (", CBV(b1)", "cbuffer RawGate : register(b1) { uint rawCount; };\n#define RAW_GATE if (rawCount == 0u) return;")
-        } else {
-            ("", "#define RAW_GATE")
-        };
-        let text = format!("#define RS \"{root}{extra}\"\n{guard}\n{helpers}\n{source}");
+        let text = format!("#define RS \"{root}\"\n{helpers}\n{source}");
         let bytecode = crate::host::compile(&text, s!("main"), s!("cs_5_1"))
             .map_err(|_| "raw reflection shader compilation failed")?;
         let root: ID3D12RootSignature = unsafe { device.CreateRootSignature(0, &bytecode) }
@@ -450,11 +422,14 @@ impl Pipeline {
         let pso = unsafe { device.CreateComputePipelineState(&desc) };
         unsafe { std::mem::ManuallyDrop::drop(&mut desc.pRootSignature) };
         let pso = pso.map_err(|_| "raw reflection PSO creation failed")?;
-        Ok(Self { root, pso })
+        Ok(Self {
+            device: device.clone(),
+            root,
+            pso,
+            ring,
+        })
     }
-}
 
-impl ComputePass {
     pub(super) fn plan<'a, const I: usize, const O: usize, const C: usize>(
         &'static self,
         reads: [ReadView<'a>; I],
@@ -595,16 +570,8 @@ impl ComputePass {
                 .collect();
             list.ResourceBarrier(&barriers);
             list.SetDescriptorHeaps(&[Some(heap.clone())]);
-            let count = super::indirect::dispatch_count();
-            let pipeline = match count {
-                Some(_) => self.gated.as_ref().expect("Wine raw gate pipeline"),
-                None => &self.plain,
-            };
-            list.SetComputeRootSignature(&pipeline.root);
-            list.SetPipelineState(&pipeline.pso);
-            if let Some((buffer, at)) = count {
-                list.SetComputeRootConstantBufferView(2, buffer.GetGPUVirtualAddress() + at);
-            }
+            list.SetComputeRootSignature(&self.root);
+            list.SetPipelineState(&self.pso);
             list.SetComputeRoot32BitConstants(0, words.len() as u32, words.as_ptr().cast(), 0);
             list.SetComputeRootDescriptorTable(1, D3D12_GPU_DESCRIPTOR_HANDLE { ptr: gpu });
             list.Dispatch(groups[0], groups[1], 1);
@@ -1134,7 +1101,6 @@ void store_sample(uint2 p, float3 rgb) {
 [RootSignature(RS)]
 [numthreads(16, 16, 1)]
 void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV_DispatchThreadID) {
-    RAW_GATE
     int2 dims = int2(width, height);
     int2 base = int2(gid.xy) * 16 - 8;
 
@@ -1191,7 +1157,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
                     if (isfinite(mat.a) && mat.a >= 0.0 && mat.a <= 1.0) {
                         bool own = ox == 0u && oy == 0u;
                         float3 c = own ? own_rgb : samples[uint2(coord)].rgb;
-                        c = isfinite(c) ? max(c, 0.0) : 0.0;
+                        c = isnan(c) ? 0.0 : clamp(c, 0.0, 65504.0);
                         if (own) {
                             InterlockedOr(tile_has_traced, 1u);
                         }
@@ -1238,7 +1204,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 #ifdef RR_BLEND_UNIT
                 scale = blend_factor(scale);
 #endif
-                raw = (isfinite(raw) ? max(raw, 0.0) : 0.0) * scale;
+                raw = (isnan(raw) ? 0.0 : clamp(raw, 0.0, 65504.0)) * scale;
             }
             store_sample(dtid.xy, filled ? 0.0 : raw);
         }
@@ -1339,7 +1305,9 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID, uint3 dtid : SV
 #ifdef RR_BLEND_UNIT
     factor = blend_factor(factor);
 #endif
-    float3 weighted = isfinite(own_rgb) ? max(own_rgb, 0.0) : 0.0;
+    // An overflowed (infinite) sample is the brightest sky: kept at the format's top, not
+    // zeroed to black (larp-more-better#416).
+    float3 weighted = isnan(own_rgb) ? 0.0 : clamp(own_rgb, 0.0, 65504.0);
     store_sample(dtid.xy, weighted * factor);
 }
 "#;
@@ -1661,7 +1629,7 @@ pub(super) mod tests {
     }
 
     impl Readback {
-        pub(in super::super) fn bytes(&self) -> Vec<u8> {
+        fn bytes(&self) -> Vec<u8> {
             let row = self.size[0] as usize * self.bpp;
             let pitch = row.next_multiple_of(256);
             let mut result = Vec::with_capacity(row * self.size[1] as usize);
@@ -2074,7 +2042,6 @@ RWTexture2D<uint> round_trip : register(u1);
 [RootSignature(RS)]
 [numthreads(8, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    RAW_GATE
     uint width, height;
     colors.GetDimensions(width, height);
     if (id.x >= width) return;
@@ -2277,7 +2244,6 @@ void main(uint3 id : SV_DispatchThreadID) {
 [RootSignature(RS)]
 [numthreads(1, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    RAW_GATE
     uint3 b = uint3(saturate(material[id.xy].rgb) * 255.0 + 0.5);
     uint word = b.r | (b.g << 8u) | (b.b << 16u);
     lit[id.xy] = pack_n10(decode_normal(word));

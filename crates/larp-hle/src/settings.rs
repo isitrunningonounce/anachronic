@@ -114,10 +114,6 @@ impl Opt {
     // A live block may already contain our zero from native TAAU. Use
     // the original positive title choice or its documented default (1).
     fn block_value(&self, protect: bool, title: Option<f64>) -> Option<f64> {
-        // The title traces unfiltered reflections at that level only.
-        if self.def.key == "reflection_quality" && crate::beer::armed() {
-            return Some(3.0);
-        }
         let value = self.written();
         if protect && self.def.key == "taa" && value == Some(0.0) {
             static NOTE: std::sync::Once = std::sync::Once::new();
@@ -129,28 +125,6 @@ impl Opt {
         value
     }
 
-    /// Why the menu cannot change it in this run: raw reflections go on needing it.
-    fn held(&self) -> Option<&'static str> {
-        if !matches!(self.def.target, Target::Upscaler | Target::RayReconstruction) || !larp_gpu::rrraw::running() {
-            return None;
-        }
-        if larp_gpu::rrraw::overdue() {
-            return Some("Raw reflections failed and could not be switched off. Restart the game to change this.");
-        }
-        let from = RAW_FROM.load(Ordering::Relaxed);
-        Some(match (from & RAW_FROM_VARIABLE != 0, from & RAW_FROM_FILE != 0) {
-            (true, true) => {
-                "Stays on while Raw reflections run. To change it, remove the environment variable LARP_RR_RAW, turn off \
-                 Raw reflections and restart the game."
-            }
-            (true, false) => {
-                "Stays on while Raw reflections run. To change it, remove the environment variable LARP_RR_RAW and restart the game."
-            }
-            (false, true) => "Stays on while Raw reflections run. To change it, turn off Raw reflections and restart the game.",
-            (false, false) => "Stays on until you restart the game. Raw reflections are off from the next start.",
-        })
-    }
-
     /// When a change takes effect in this run. One of the layer's own
     /// options does not go through the title's settings manager.
     fn when(&self, live: bool) -> When {
@@ -160,9 +134,6 @@ impl Opt {
             }
             When::Reset if matches!(self.def.target, Target::Upscaler | Target::UpscalerScale) && !larp_gpu::dlss::live() => {
                 When::Start("none of DLSS, FSR and XeSS is there, or no hook of the title's frame reset")
-            }
-            When::Now | When::Reset if self.held().is_some() => {
-                When::Start("raw reflections keep DLSS and Ray Reconstruction on while they run")
             }
             When::Now if self.waits_for_xess() => When::Start("XeSS frame generation is chosen at startup"),
             w => w,
@@ -242,20 +213,6 @@ static FIRST_PERSON_FOV: AtomicU8 = AtomicU8::new(0);
 pub fn first_person_fov() -> Option<f32> {
     let degrees = FIRST_PERSON_FOV.load(Ordering::Relaxed);
     (degrees != 0).then_some(f32::from(degrees))
-}
-
-/// Read once by `apps/larp`, before the title starts.
-static FULL_REFLECTIONS: AtomicBool = AtomicBool::new(false);
-/// Who asks for raw reflections at the next start: [`RAW_FROM_VARIABLE`] and [`RAW_FROM_FILE`].
-static RAW_FROM: AtomicU8 = AtomicU8::new(0);
-/// `LARP_RR_RAW` is set to a value that turns them on.
-const RAW_FROM_VARIABLE: u8 = 1;
-/// The settings file has them on, whether or not the variable wins over it.
-const RAW_FROM_FILE: u8 = 2;
-
-/// Whether reflections are asked for at full detail at every quality level.
-pub fn full_reflections() -> bool {
-    FULL_REFLECTIONS.load(Ordering::Relaxed)
 }
 
 // The menu writes only the choice. The weather thread owns all game memory changes.
@@ -412,9 +369,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::ScreenEffect(_)
         | Target::Hdr
         | Target::FramePacing
-        | Target::AnisotropicFiltering
-        | Target::FullReflections
-        | Target::RawReflections => {
+        | Target::AnisotropicFiltering => {
             match text.trim().to_ascii_lowercase().as_str() {
                 "0" | "off" | "false" | "no" => Some(0.0),
                 "1" | "on" | "true" | "yes" => Some(1.0),
@@ -442,9 +397,12 @@ fn env(s: &Setting) -> Option<(String, f64)> {
         | Target::NeuralRenderingAutoMask
         | Target::NeuralRenderingPreset
         | Target::RainFix
+        | Target::RtUltra
+        | Target::TightShadows
         | Target::StickSensitivity(_)
         | Target::StickCurve(_)
         | Target::Controller(_)
+        | Target::RrRaw
         | Target::PerfAlerts => None,
         Target::DrawScale => parse_scale_env(&text, 0.20, 1.50),
         Target::CrowdDensity | Target::TrafficDensity => parse_scale_env(&text, 0.0, 1.50),
@@ -537,8 +495,6 @@ fn ours(def: &Setting, value: Option<f64>) {
         // Read once, with the first sampler and with the device.
         Target::TextureSharpness => larp_gpu::ask_texture_sharpness(value.unwrap_or(0.0) as u32),
         Target::AnisotropicFiltering => larp_gpu::ask_aniso16(value != Some(0.0)),
-        Target::FullReflections => FULL_REFLECTIONS.store(value == Some(1.0), Ordering::Relaxed),
-        Target::RawReflections => larp_gpu::rrraw::ask(value == Some(1.0)),
         Target::FirstPerson => crate::firstperson::set(value == Some(1.0)),
         Target::FirstPersonFov => FIRST_PERSON_FOV.store(value.unwrap_or(0.0) as u8, Ordering::Relaxed),
         // Read once, at the first translation; the aim vignette by `apps/larp` through
@@ -562,6 +518,8 @@ fn ours(def: &Setting, value: Option<f64>) {
         Target::ColorFilter => larp_gpu::color_filter::ask(value),
         Target::RainFix => RAIN_FIX.store(value.map_or(0, |v| if v == 0.0 { 1 } else { 2 }), Ordering::Relaxed),
         Target::PanelKey(_) | Target::PanelScale => panels::apply(def, value),
+        Target::RtUltra => crate::rt_ultra::ask(value),
+        Target::TightShadows => crate::rt_ultra::ask_tight_bias(value == Some(1.0)),
         Target::StickSensitivity(stick) => sticks::set_sensitivity(stick, value.unwrap_or(1.0)),
         Target::StickCurve(stick) => sticks::set_quadratic(stick, value == Some(1.0)),
         Target::PerfOverlay => {
@@ -569,10 +527,14 @@ fn ours(def: &Setting, value: Option<f64>) {
             perf::set_size(Size::of(value.unwrap_or_default() as u32));
         }
         Target::Controller(option) => crate::modules::gameinput::options::set(option, value.map(|v| v as f32)),
+        // Read once at start (`LARP_RR_RAW`); nothing changes while it runs.
+        Target::RrRaw => {}
         Target::PerfAlerts => {
             use larp_gpu::overlay::advisor;
             advisor::set_mode(advisor::Mode::from_setting(value));
         }
+        // `bvh_quality`, read before the device is made.
+        Target::Field { at: 0x4F8, .. } => larp_gpu::ask_large_pool(value == Some(4.0)),
         Target::Field { .. } | Target::OutputSize { .. } | Target::DrawScale => {}
     }
 }
@@ -594,14 +556,14 @@ fn ours_status(def: &Setting) -> String {
         Target::RainFix if !RAIN_HOOK.load(Ordering::Relaxed) => {
             "Rain Fix unavailable. Requires the weather hook for build 1.0.2.1.".into()
         }
-        Target::RainFix => String::new(),
+        Target::RainFix | Target::TightShadows => String::new(),
+        Target::RtUltra => crate::rt_ultra::status(),
         Target::Reflex => larp_gpu::reflex::status(),
         Target::FrameWarp | Target::FrameWarpReach => larp_gpu::framewarp::status(),
         Target::FrameGeneration => larp_gpu::dlssfg::status(),
         Target::Upscaler | Target::UpscalerScale => larp_gpu::dlss::status(),
         Target::Sharpening | Target::Sharpener => larp_gpu::sharpen::status(),
         Target::RayReconstruction => larp_gpu::rr::status(),
-        Target::RawReflections => larp_gpu::rrraw::status(),
         Target::NeuralRendering
         | Target::NeuralRenderingScale
         | Target::NeuralRenderingPasses
@@ -618,6 +580,8 @@ fn ours_status(def: &Setting) -> String {
         Target::Hdr | Target::HdrPaperWhite => larp_gpu::hdr::status(),
         Target::CrowdDensity => crate::population::crowd_status(),
         Target::TrafficDensity => crate::population::traffic_status(),
+        // What the raw chain did is told in its own log lines.
+        Target::RrRaw => String::new(),
         Target::PerfAlerts => larp_gpu::overlay::advisor::status(),
         Target::ColorFilter => larp_gpu::color_filter::status(),
         Target::Controller(ControllerOption::TriggerStrength) => match crate::modules::gameinput::trigger_strength_default() {
@@ -640,7 +604,6 @@ fn ours_status(def: &Setting) -> String {
         | Target::FramePacing
         | Target::TextureSharpness
         | Target::AnisotropicFiltering
-        | Target::FullReflections
         | Target::ScreenEffect(_)
         | Target::DrawScale
         | Target::PanelScale
@@ -740,17 +703,8 @@ pub fn prepare_options(path: &Path) {
     });
     let file = file::File::parse(text.as_deref().unwrap_or_default());
     for o in options(path, &file) {
-        // The sharpness chooses between a program and its replacement. The last three decide
-        // together whether the game runs with raw reflections, which leave one replacement out.
-        if matches!(
-            o.def.target,
-            Target::ScreenEffect(_)
-                | Target::AnisotropicFiltering
-                | Target::TextureSharpness
-                | Target::Upscaler
-                | Target::RayReconstruction
-                | Target::RawReflections
-        ) {
+        // The sharpness chooses between a program and its replacement.
+        if matches!(o.def.target, Target::ScreenEffect(_) | Target::AnisotropicFiltering | Target::TextureSharpness) {
             ours(o.def, o.written());
         }
         note_manual_mip_bias(&o);
@@ -784,6 +738,15 @@ pub fn load(path: PathBuf) {
             );
             String::new()
         }
+    };
+    let text = match file::with_new_keys(&text) {
+        Some(new) => {
+            if let Err(e) = save_ini(&path, Some(&text), &new) {
+                tracing::warn!("settings: {} keeps its old key names ({e})", path.display());
+            }
+            new
+        }
+        None => text,
     };
     let file = file::File::parse(&text);
     let opts = options(&path, &file);
@@ -877,19 +840,7 @@ fn options(path: &Path, file: &file::File) -> Vec<Opt> {
         menu.wanted = None;
         menu.running = None;
     }
-    if let Some(raw) = opts.iter().find(|o| o.def.target == Target::RawReflections) {
-        note_raw(raw);
-    }
     opts
-}
-
-/// Keeps who asks for raw reflections, for the settings they hold ([`Opt::held`]).
-fn note_raw(raw: &Opt) {
-    let on = |value: f64| value != 0.0;
-    let variable = raw.env.as_ref().is_some_and(|(_, value)| on(*value));
-    let file = raw.wanted.is_some_and(|i| on(raw.def.choices[i].value));
-    let from = u8::from(variable) * RAW_FROM_VARIABLE + u8::from(file) * RAW_FROM_FILE;
-    RAW_FROM.store(from, Ordering::Relaxed);
 }
 
 fn install(path: PathBuf, file: file::File, opts: Vec<Opt>) {
@@ -965,9 +916,54 @@ pub fn screen_effect_kept(effect: ScreenEffect) -> bool {
         .is_none_or(|v| v >= 0.5)
 }
 
+/// Whether the settings file (or its variable) asks for raw reflections at start.
+pub fn rr_raw_on() -> bool {
+    let guard = state();
+    let Some(s) = guard.as_ref() else { return false };
+    s.opts.iter().find(|o| o.def.target == Target::RrRaw).and_then(Opt::written).is_some_and(|v| v >= 0.5)
+}
+
+/// The title's settings manager apply is hooked (port from LMB `settings::applied`).
+static APPLIED: AtomicBool = AtomicBool::new(false);
+
+/// Whether the title's settings manager update condition is hooked (live changes, port from LMB).
+pub fn live() -> bool {
+    state().as_ref().is_some_and(|s| s.live)
+}
+
+/// Whether the title's settings manager apply is hooked (port from LMB).
+pub fn applied() -> bool {
+    APPLIED.load(Ordering::Relaxed)
+}
+
+/// Whether the user enabled Ultra RT GI for this launch (`LARP_RT_GI_ULTRA=1`, port from LMB).
+/// LMB also holds Ultra GI at High until the opt-in; VODKA has no such clamp.
+pub(crate) fn gi_ultra_requested() -> bool {
+    static REQUESTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REQUESTED.get_or_init(|| std::env::var("LARP_RT_GI_ULTRA").ok().is_some_and(|v| v.trim() == "1"))
+}
+
+/// The upscaler written for this boot (port from LMB `boot_upscaler`). In LMB, Ray Reconstruction is
+/// an upscaler value (`DLSS_RR`); in VODKA it is DLSS plus the `ray_reconstruction` option, so this
+/// reports `DLSS_RR` when both are written.
+pub(crate) fn boot_upscaler() -> Option<u32> {
+    let state = state();
+    let opts = &state.as_ref()?.opts;
+    let upscaler = opts.iter().find(|o| o.def.target == Target::Upscaler)?.written().map(|v| v as u32)
+        // Auto (nothing written): DLSS where the card has it; a card without it fails later, at the DLSS check.
+        .unwrap_or(larp_gpu::dlss::DLSS);
+    let rr = opts
+        .iter()
+        .find(|o| o.def.target == Target::RayReconstruction)
+        .and_then(Opt::written)
+        .is_some_and(|v| v != 0.0);
+    Some(if upscaler == larp_gpu::dlss::DLSS && rr { larp_gpu::dlss::DLSS_RR } else { upscaler })
+}
+
 /// The title's settings manager is hooked: its apply always, its update's
 /// condition if `live` (else every change waits for the next start).
 pub fn hooked(manager: &'static SettingsManager, live: bool) {
+    APPLIED.store(true, Ordering::Relaxed);
     if let Some(s) = state().as_mut() {
         s.manager = Some(manager);
         s.live = live;
@@ -1134,8 +1130,6 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::TextureSharpness
             | Target::AnisotropicFiltering
-            | Target::FullReflections
-            | Target::RawReflections
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -1150,9 +1144,12 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::PerfOverlay
             | Target::PanelKey(_)
             | Target::RainFix
+            | Target::RtUltra
+            | Target::TightShadows
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::Controller(_)
+            | Target::RrRaw
             | Target::PerfAlerts => None,
         }
     }
@@ -1197,8 +1194,6 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::TextureSharpness
             | Target::AnisotropicFiltering
-            | Target::FullReflections
-            | Target::RawReflections
             | Target::FirstPerson
             | Target::FirstPersonFov
             | Target::ScreenEffect(_)
@@ -1213,9 +1208,12 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::PerfOverlay
             | Target::PanelKey(_)
             | Target::RainFix
+            | Target::RtUltra
+            | Target::TightShadows
             | Target::StickSensitivity(_)
             | Target::StickCurve(_)
             | Target::Controller(_)
+            | Target::RrRaw
             | Target::PerfAlerts => {}
         }
     }
@@ -1397,6 +1395,13 @@ pub unsafe fn applying(block: *mut u8) {
         unsafe { apply_draw_scale(block, &s.opts, Some(scale)) };
         if first {
             ours.push(format!("draw_scale {}%", (scale * 100.0).round() as u32));
+        }
+    }
+    if let Some(quality) = crate::rt_ultra::gi_quality() {
+        // SAFETY: the caller's block, writable; a field of it.
+        unsafe { write(block, crate::rt_ultra::GI_FIELD, Kind::I32, f64::from(quality)) };
+        if first {
+            ours.push("global_illumination_quality 3 (rt_ultra)".into());
         }
     }
     // SAFETY: all distance fields in the caller's block are final now.
@@ -2389,101 +2394,6 @@ mod tests {
         if n % 2 == 0 { load(path.clone()) } else { prepare_options(&path) }
         assert_eq!(larp_gpu::upscaler_bias_is_whole(), whole);
         std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn offline_preparation_knows_whether_the_game_will_have_raw_reflections() {
-        const CHILD: &str = "LARP_TEST_PREPARED_RAW";
-        let (variable, file) = (RAW_FROM_VARIABLE, RAW_FROM_FILE);
-        let cases = [
-            ("raw_reflections = on\nray_reconstruction = on\n", None, file, true),
-            ("raw_reflections = on\nray_reconstruction = on\nupscaler = dlss\n", None, file, true),
-            ("raw_reflections = on\n", None, file, false),
-            ("raw_reflections = on\nray_reconstruction = on\nupscaler = fsr\n", None, file, false),
-            ("ray_reconstruction = on\nupscaler = dlss\n", None, 0, false),
-            // What is no value of the variable leaves the choice to the file.
-            ("ray_reconstruction = on\n", Some("arm"), 0, false),
-            ("ray_reconstruction = on\n", Some("nonsense"), 0, false),
-            ("raw_reflections = on\nray_reconstruction = on\n", Some("arm"), file, true),
-            ("ray_reconstruction = on\n", Some("1"), variable, true),
-            ("raw_reflections = on\nray_reconstruction = on\n", Some("on"), variable | file, true),
-            ("raw_reflections = on\nray_reconstruction = on\n", Some("0"), file, false),
-        ];
-        let Ok(case) = std::env::var(CHILD) else {
-            // Both ways the options are read: before a run, and to prepare for one.
-            for case in 0..2 * cases.len() {
-                let output = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
-                    .env(CHILD, case.to_string())
-                    .env_remove("LARP_RR_RAW")
-                    .env_remove("LARP_RR")
-                    .env_remove("LARP_UPSCALER")
-                    .envs(cases[case / 2].1.map(|value| ("LARP_RR_RAW", value)))
-                    .output()
-                    .unwrap();
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(output.status.success() && stdout.contains("1 passed;"), "{case}: {stdout}");
-            }
-            return;
-        };
-        let case = case.parse::<usize>().unwrap();
-        let (text, _, from, expected) = cases[case / 2];
-        let path = std::env::temp_dir().join(format!("larp-prepared-raw-{}.ini", std::process::id()));
-        std::fs::write(&path, format!("[picture]\n{text}")).unwrap();
-        if case % 2 == 0 { prepare_options(&path) } else { load(path.clone()) }
-        assert_eq!(larp_gpu::rrraw::requested(), expected);
-        assert_eq!(RAW_FROM.load(Ordering::Relaxed), from);
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn raw_reflections_hold_dlss_and_ray_reconstruction_until_the_next_start() {
-        const CHILD: &str = "LARP_TEST_RAW_HOLDS";
-        if std::env::var_os(CHILD).is_none() {
-            let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
-                .env(CHILD, "1")
-                .env("LARP_RR_RAW", "1")
-                .output()
-                .unwrap();
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(output.status.success() && stdout.contains("1 passed;"), "{stdout}");
-            return;
-        }
-        use larp_gpu::rrraw::{ArmReport, TitleMode, arm, running, status};
-        let file = file::File::parse("[picture]\n");
-        let opts = options(Path::new("settings.ini"), &file);
-        let opt = |target| opts.iter().find(|o| o.def.target == target).unwrap();
-        let when = |target| opt(target).when(true);
-        let start = |target| match when(target) {
-            When::Start(why) => why,
-            other => panic!("{other:?}"),
-        };
-        let held = [Target::RayReconstruction, Target::Upscaler];
-        assert_eq!(when(Target::RayReconstruction), When::Now);
-        assert!(held.iter().all(|&target| opt(target).held().is_none()));
-        assert!(!running() && status().contains("Needs DLSS"), "{}", status());
-        assert!(arm(ArmReport { sites: ArmReport::ALL_SITES, hooks: 0, title: TitleMode::Beer, reason: "ok" }));
-        assert!(running() && status().contains("stay on"), "{}", status());
-        for target in held {
-            let why = opt(target).held().unwrap();
-            assert!(why.contains("Raw reflections run") && why.contains("LARP_RR_RAW and restart"), "it is set here: {why}");
-        }
-        // With both the file has to change too, or the next start is the same.
-        options(Path::new("settings.ini"), &file::File::parse("[picture]\nraw_reflections = on\n"));
-        let why = opt(Target::Upscaler).held().unwrap();
-        assert!(why.contains("LARP_RR_RAW, turn off Raw reflections and restart"), "{why}");
-        assert!(opt(Target::Sharpening).held().is_none());
-        // When a change would come is told apart from that: without the hook of the frame reset the
-        // upscaler waits for the next start in any run.
-        let raw = "raw reflections keep DLSS";
-        assert!(start(Target::RayReconstruction).contains(raw));
-        assert!(!larp_gpu::dlss::live() && start(Target::Upscaler).contains("frame reset"));
-        larp_gpu::dlss::reset_hooked(Box::leak(Box::new(0u8)) as *mut u8 as usize);
-        larp_gpu::dlss::render_thread_hooked();
-        assert!(larp_gpu::dlss::live() && start(Target::Upscaler).contains(raw));
-        assert!(start(Target::RayReconstruction).contains(raw));
-        assert_eq!(when(Target::Sharpening), When::Now);
     }
 
     #[test]

@@ -1364,6 +1364,16 @@ test('all 14 catalogs and English fallback cover the stick messages', async () =
   for (const message of messages) assert.equal(t(message), message)
 })
 
+test('the name changes in sentences but not in paths, file names or credits to the original', async () => {
+  await setLanguage('en', null)
+  assert.equal(backendText('Close VODKA completely.'), 'Close Anachronic completely.')
+  assert.equal(backendText('Choose a VODKA core'), 'Choose an Anachronic core')
+  for (const kept of ['F:\\Games\\VODKA\\shader-replace', '/home/a/VODKA', 'VODKA.lnk', 'VODKA_TEST', 'VODKA-Setup.exe', 'vodka.exe']) {
+    assert.equal(backendText(kept), kept)
+  }
+  assert.equal(t('Support VODKA'), 'Support VODKA')
+})
+
 test('catalogs cover launcher controls, messages and runtime descriptions', async () => {
   const required = requiredMessages()
   const tokens = text => (text.match(/\{\d+\}|<\/?[a-z]+>/gi) ?? []).sort()
@@ -1621,7 +1631,8 @@ test('profile labels, dialogs and errors use all 14 catalogs and keep stable opt
       'The VODKA executable needs a parent directory',
     ]) {
       if (code !== 'en') assert.notEqual(t(message), message, code)
-      assert.match(t(message), /VODKA/)
+      assert.match(t(message), /Anachronic/)
+      assert.doesNotMatch(t(message), /VODKA/)
     }
     const error = state.profileError('profile-field:' + JSON.stringify([
       'invalid', 'settings.crowd_density', '"55%"', '"50%", "65%"',

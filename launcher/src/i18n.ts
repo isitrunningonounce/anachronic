@@ -84,8 +84,33 @@ export function listSeparator(): string {
   return language === 'ar' ? '، ' : /^(zh|ja)/.test(language) ? '、' : ', '
 }
 
+/** This build's name. It is a modified version of VODKA by skuza (GPLv3). */
+export const BRAND = 'Anachronic'
+
+// These sentences are about the original project, so they keep its name.
+const ORIGINAL = new Set(['Support VODKA', 'Support VODKA on Ko-fi', 'Open the official VODKA website (vodka.build)'])
+
+/**
+ * Shows this build's name where the launcher says VODKA. Catalog keys and native
+ * messages keep the original text, so upstream translations still apply.
+ */
+export function branded(text: string, source = text): string {
+  if (!text.includes('VODKA') || ORIGINAL.has(source)) return text
+  const language = getLanguage()
+  let out = text
+  if (language === 'en') out = out.replace(/\b([Aa]) VODKA\b/g, '$1n VODKA')
+  if (language === 'fr') out = out.replace(/\b([Dd]|[Qq]u)e VODKA\b/g, '$1’VODKA')
+  // Leave folder and file names as they are: they can hold the word too.
+  return out.replace(/(?<![\\/\w])VODKA(?!\w|[\\/]|\.\w|-(?:BUILD|Setup))/g, BRAND)
+}
+
+/** The catalog text as it is, for matching. `t` also puts this build's name in. */
+export function catalogText(source: string): string {
+  return Object.hasOwn(messages, source) ? messages[source] : source
+}
+
 export function t(source: string, ...args: (string | number)[]): string {
-  const text = Object.hasOwn(messages, source) ? messages[source] : source
+  const text = branded(catalogText(source), source)
   if (!args.length) return text
   // Keep the two operands together in an RTL sentence. The inner isolates
   // still protect each operand (including Arabic digits and localized units).

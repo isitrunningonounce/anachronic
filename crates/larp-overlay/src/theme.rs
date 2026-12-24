@@ -90,21 +90,21 @@ impl Theme {
     }
 
     pub const EMBER: Self = Self {
-        bg: Rgb::hex(0x0c0b0a),
-        panel: Rgb::hex(0x141210),
-        surface: Rgb::hex(0x1c1917),
-        hover: Rgb::hex(0x26221f),
-        line: Rgb::hex(0x2a2522),
-        line_strong: Rgb::hex(0x433b35),
-        fg: Rgb::hex(0xf5f2ee),
-        muted: Rgb::hex(0xa89f96),
-        subtle: Rgb::hex(0x736a62),
-        accent: Rgb::hex(0xf97316),
-        on_accent: Rgb::hex(0x140900),
+        bg: Rgb::hex(0x0c0d1b),
+        panel: Rgb::hex(0x15162b),
+        surface: Rgb::hex(0x1f1f38),
+        hover: Rgb::hex(0x2a2a4e),
+        line: Rgb::hex(0x2e2e54),
+        line_strong: Rgb::hex(0x524c8c),
+        fg: Rgb::hex(0xf8f4ff),
+        muted: Rgb::hex(0xbcb5dc),
+        subtle: Rgb::hex(0x827ca9),
+        accent: Rgb::hex(0xff4cb9),
+        on_accent: Rgb::hex(0x1a0014),
         ok: Rgb::hex(0x4ade80),
-        warn: Rgb::hex(0xfbbf24),
+        warn: Rgb::hex(0xffbc24),
         on_warn: Rgb::hex(0x1a1200),
-        danger: Rgb::hex(0xf87171),
+        danger: Rgb::hex(0xff6b6b),
     };
 
     const OBSIDIAN: Self = Self {
@@ -385,13 +385,13 @@ mod tests {
     #[test]
     fn mouse_accents_follow_the_last_preset_and_valid_overrides() {
         for (spec, expected) in [
-            ("ember", 0xf97316),
+            ("ember", 0xff4cb9),
             ("vice", 0xff4d8d),
             ("ocean", 0x18e0d0),
             ("leonida", 0xff9442),
             ("preset = INK ; Accent = #12aBcD ; fg=#abc123", 0x12abcd),
             ("accent=123456", 0x123456),
-            ("vice;accent=#00aacc;ember", 0xf97316),
+            ("vice;accent=#00aacc;ember", 0xff4cb9),
             ("ocean;accent=#bad;unknown", 0x18e0d0),
             ("vice;accent=#00aacc;accent=#aa4488;accent=oops", 0xaa4488),
         ] {

@@ -425,9 +425,6 @@ fn legacy_tile_dxil(bytes: &[u8]) -> bool {
 
 const SHADOW_OD_PATH: &str = "nvidia-od/191ecaed66eea3b1.compute.dxil";
 
-/// `CS_GenerateMaterialMasks`, one of the five programs with a raw form (`crate::rrraw`).
-const RAW_MATERIAL: ReplacementKey = (ReplacementHash(0xf0c9_1b4d_2578_f5bf), "compute");
-
 struct Replacements {
     files: HashMap<ReplacementKey, File>,
     // The folder opens before adapter selection. Only the affected host activates this file.
@@ -469,7 +466,17 @@ struct Interface {
 fn file(hash: &str, stage: &str) -> Option<&'static File> {
     let stage = STAGES.iter().find(|s| s.0 == stage)?.0;
     let key = (ReplacementHash::parse(hash)?, stage);
+    // A replaced program has no raw reflection sibling (`pipeline::rawsibling`), so a run that asks
+    // for raw reflections translates the title's own.
+    if set_aside_for_raw(key.0.0) && crate::rrraw::requested() {
+        return None;
+    }
     files().active(key, crate::host::shadow_od())
+}
+
+/// The programs raw reflections need as the title has them.
+fn set_aside_for_raw(hash: u64) -> bool {
+    larp_shader::emit::rr_raw(hash)
 }
 
 /// Reads the folder, once. Called at the start of `larp run` and
@@ -502,6 +509,12 @@ fn files() -> &'static Replacements {
 /// and `.interface`), for the pipeline warm manifest (`pipeline::manifest`).
 pub(crate) fn identity() -> [u8; 32] {
     match FOLDER.get() {
+        // rr-raw:begin
+        // [`file`] sets some of them aside in a run with raw reflections.
+        Some(Ok(files)) if crate::rrraw::requested() => {
+            *blake3::hash(&[&files.identity(crate::host::shadow_od())[..], b"raw reflections"].concat()).as_bytes()
+        }
+        // rr-raw:end
         Some(Ok(files)) => files.identity(crate::host::shadow_od()),
         _ => *blake3::hash(b"no shader replacements").as_bytes(),
     }
@@ -516,13 +529,6 @@ impl Replacements {
     /// must agree. A missing or refused sidecar never falls back to -O3.
     fn active(&self, key: ReplacementKey, use_od: bool) -> Option<&File> {
         let base = self.files.get(&key)?;
-        // rr-raw:begin
-        // The raw reflections run their own form of this program, made from the title's. Asked
-        // here: the folder is read before the settings are.
-        if key == RAW_MATERIAL && crate::rrraw::requested() {
-            return None;
-        }
-        // rr-raw:end
         if base.uses_promoted_bindings() && !larp_shader::emit::promote_bindings_enabled() {
             return None;
         }
@@ -2269,56 +2275,6 @@ mod tests {
         assert_ne!(missing.identity(true), missing.identity(false));
         assert_eq!(ready.identity(true), folder(5, Some(2)).identity(true));
         assert_ne!(ready.identity(true), folder(1, Some(5)).identity(true));
-    }
-
-    #[test]
-    fn material_masks_are_left_out_only_where_raw_reflections_are_asked_for() {
-        const CASE: &str = "LARP_TEST_RAW_MATERIAL";
-        let Ok(case) = std::env::var(CASE) else {
-            // The switch, Ray Reconstruction, and whether the run has raw reflections.
-            for case in ["0 1 0", "1 0 0", "1 1 1", "1 1 ends 1"] {
-                let mut word = case.split(' ');
-                let output = std::process::Command::new(std::env::current_exe().unwrap())
-                    .args(["--exact", std::thread::current().name().unwrap(), "--nocapture"])
-                    .env(CASE, case)
-                    .env("LARP_RR_RAW", word.next().unwrap())
-                    .env("LARP_RR", word.next().unwrap())
-                    .env_remove("LARP_UPSCALER")
-                    .output()
-                    .unwrap();
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                assert!(output.status.success() && stdout.contains("1 passed;"), "{case}: {stdout}");
-            }
-            return;
-        };
-        let raw = case.ends_with('1');
-        let other = (ReplacementHash(42), "compute");
-        let with = Replacements {
-            files: [(super::RAW_MATERIAL, test_file(7)), (other, test_file(4))].into(),
-            shadow_od: OnceLock::new(),
-        };
-        let without = Replacements { files: [(other, test_file(4))].into(), shadow_od: OnceLock::new() };
-        assert_eq!(crate::rrraw::requested(), raw);
-        assert_eq!(with.active(super::RAW_MATERIAL, false).is_none(), raw);
-        assert_eq!(with.active(other, false).unwrap().bytes, [4]);
-        assert_eq!(with.identity(false) == without.identity(false), raw);
-        // One that was armed keeps its programs, and their keys, when raw reflections end in it:
-        // the title's own pipelines then run, made without the replacement from the start.
-        if raw && case.contains("ends") {
-            use crate::rrraw::{ArmReport, TitleMode, arm, armed, frame_reset};
-            assert!(arm(ArmReport { sites: ArmReport::ALL_SITES, hooks: 0, title: TitleMode::Beer, reason: "ok" }));
-            let before = with.identity(false);
-            crate::rrraw::state::stand_down("a test");
-            assert!(armed() && with.active(super::RAW_MATERIAL, false).is_none());
-            assert!(crate::rrraw::state::frame_begins(true) && frame_reset() && !armed());
-            assert!(crate::rrraw::requested() && with.active(super::RAW_MATERIAL, false).is_none());
-            assert_eq!(with.identity(false), before);
-            return;
-        }
-        // A run that could not be armed uses it again, and its key says so.
-        crate::rrraw::decline();
-        assert_eq!(with.active(super::RAW_MATERIAL, false).unwrap().bytes, [7]);
-        assert_ne!(with.identity(false), without.identity(false));
     }
 
     #[test]

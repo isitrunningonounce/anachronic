@@ -1,0 +1,71 @@
+/* Anachronic: the startup screen, the word mark and the sky-to-amber fills, from the server's logo and banner. */
+.boot-splash.is-leaving {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.boot-splash.is-leaving .boot-splash-lockup {
+  transform: scale(1.02);
+  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .boot-splash.is-leaving,
+  .boot-splash.is-leaving .boot-splash-lockup {
+    transition: none;
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .boot-splash.is-playing .boot-splash-mark {
+    animation: boot-rise 380ms cubic-bezier(0.2, 0.82, 0.22, 1) backwards;
+  }
+  .boot-splash.is-playing .boot-splash-word {
+    animation: boot-rise 340ms 120ms cubic-bezier(0.2, 0.82, 0.22, 1) backwards;
+  }
+  @keyframes boot-rise {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: none; }
+  }
+}
+
+/* The word: a pearl A, then letters from sky blue through pink to amber. */
+.brand-word {
+  background: linear-gradient(180deg, #6f9bff 12%, #ff4cb9 52%, #f0a04a 90%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.brand-word i {
+  font-style: normal;
+  background: linear-gradient(135deg, #ffffff 20%, #e3d2ff 42%, #ffd3ee 55%, #ffffff 68%, #d2fbea 84%, #cfe0ff);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+:root:is([data-theme="paper"], [data-theme="chalk"]) .brand-word i {
+  background: linear-gradient(135deg, #7d6bb8, #b46aa6);
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+.brand .brand-mark {
+  width: 54px;
+  height: 31px;
+  aspect-ratio: auto;
+}
+.brand b.brand-word {
+  font: 900 21px/1.15 Archivo, system-ui;
+  font-stretch: 100%;
+  letter-spacing: 0.01em;
+  color: transparent;
+}
+.top.compact-links .brand b.brand-word {
+  font-size: 18px;
+}
+@media (forced-colors: active) {
+  .brand-word, .brand-word i { background: none; color: CanvasText; }
+}
+
+/* The default palette fills Play and the selected tab like the logo. A custom accent still wins. */
+:root[data-theme="ember"]:not([style*="--accent"]) {
+  --slab: linear-gradient(100deg, #ff4cb9 15%, #ff7a96 60%, #f0a04a);
+}

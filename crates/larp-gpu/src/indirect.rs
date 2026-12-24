@@ -406,18 +406,6 @@ fn make_for(device: &ID3D12Device) -> windows::core::Result<Clamp> {
 
 /// The clamp compiled from `source`.
 fn make_from(device: &ID3D12Device, source: &str) -> windows::core::Result<Clamp> {
-    let root = root_signature(device)?;
-    let pso = make_pass(device, source, &root)?;
-    Ok(Clamp { root, pso })
-}
-
-/// A compute pipeline over arguments from `source`, with `root`: made by any `D3DCompile`, so
-/// `source` keeps to what [`SOURCE`] does.
-pub(crate) fn make_pass(
-    device: &ID3D12Device,
-    source: &str,
-    root: &ID3D12RootSignature,
-) -> windows::core::Result<ID3D12PipelineState> {
     let mut code: Option<ID3DBlob> = None;
     let mut errors: Option<ID3DBlob> = None;
     // SAFETY: the source and names live through the call; out pointers ours.
@@ -445,23 +433,25 @@ pub(crate) fn make_pass(
                     errors.GetBufferSize(),
                 )
             };
-            tracing::warn!("argument pass: its shader did not compile: {}", String::from_utf8_lossy(text));
+            tracing::warn!("argument clamp: its shader did not compile: {}", String::from_utf8_lossy(text));
         }
         return Err(e);
     }
     let code = code.ok_or_else(windows::core::Error::empty)?;
+    let root = root_signature(device)?;
     // SAFETY: the blob's own bytes.
     unsafe {
         let bytes =
             std::slice::from_raw_parts(code.GetBufferPointer().cast::<u8>(), code.GetBufferSize());
-        device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
-            pRootSignature: std::mem::transmute_copy(root),
+        let pso = device.CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+            pRootSignature: std::mem::transmute_copy(&root),
             CS: D3D12_SHADER_BYTECODE {
                 pShaderBytecode: bytes.as_ptr().cast(),
                 BytecodeLength: bytes.len(),
             },
             ..Default::default()
-        })
+        })?;
+        Ok(Clamp { root, pso })
     }
 }
 
@@ -920,6 +910,28 @@ const OVER: &[&str] = &[
     "e4a9f58e3acfcf7b", // ProjDecalResolve_Scalarized
 ];
 
+/// Programs whose records grow about four times when reflections run at the full render size, or
+/// global illumination probes every 8 pixels (`larp_hle::rt_ultra`): split like [`OVER`] then
+/// alone, since a split costs a pass and a barrier. By hash, in order. From larp-rt-ultra
+/// v2.0.0 (sov87, GPL-3.0-or-later).
+const FULL_RES: &[&str] = &[
+    "03e3e26783a5799b", // CS_RayBudgeting_Cull_RayBinning
+    "63381c3250b287fa", // SpatialFilter_Std
+    "6d7fe7745ab9c6d8", // RaytraceVBuffer_RayBinning_ShaderBinning_Mixed_WithFar
+    "7168dd781ca7efb9", // CS_RayPrePass_Opaque_SSR
+    "d2b169b82f67ec5b", // CS_RayPrePass_Alpha
+    "dd411d22d78b3625", // CS_GenerateRayBins
+    "f22a76fcb967ee59", // ScreenProbes_TraceRays_RayBinning_BVH_Mixed_ShaderBinning_WithFar
+    "ff6fdf23ce0b9048", // SpatialFilter
+];
+
+static FULL_RES_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether reflections run at the full render size ([`FULL_RES`]).
+pub fn ask_full_res_rays(on: bool) {
+    FULL_RES_ON.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// The programs whose record's bound is read ([`Bound`]), by hash, in
 /// order.
 const BOUNDED: &[(&str, Bound)] = &[
@@ -1064,6 +1076,9 @@ pub(crate) fn bound_guarded(
 /// made it, and why: every program but those of [`OVER`].
 pub(crate) fn bounded(hash: &str) -> Option<Bound> {
     if OVER.binary_search(&hash).is_ok() {
+        return None;
+    }
+    if FULL_RES_ON.load(std::sync::atomic::Ordering::Relaxed) && FULL_RES.binary_search(&hash).is_ok() {
         return None;
     }
     Some(BOUNDED.binary_search_by(|(h, _)| (*h).cmp(hash)).map_or(Bound::Unread, |i| BOUNDED[i].1))
@@ -1495,6 +1510,10 @@ mod tests {
     #[test]
     fn both_final_gathers_split_through_native_5k2k() {
         assert!(OVER.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(FULL_RES.windows(2).all(|pair| pair[0] < pair[1]));
+        for hash in FULL_RES {
+            assert!(bounded(hash).is_some(), "{hash} is split only when asked");
+        }
         for hash in ["2dc364df5d3278b8", "940c2635dc1312f4"] {
             assert_eq!(bounded(hash), None, "{hash}");
             assert_eq!(split_flags(hash).0, IN_PARTS | FINAL_GATHER);

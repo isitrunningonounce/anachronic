@@ -26,6 +26,8 @@ pub(crate) struct Inputs<'a> {
     pub owners: Option<&'a ID3D12Resource>,
     pub grid: [u32; 2],
     pub roughness_bias: Constants<'a, f32>,
+    /// Predicate word of the title's indirect dispatch the inputs came from: zero skips the pass.
+    pub gate: Option<&'a ID3D12Resource>,
 }
 
 fn pass() -> Result<&'static ComputePass, &'static str> {
@@ -145,7 +147,6 @@ bool water_traced(uint2 p) {
 [RootSignature(RS)]
 [numthreads(8, 8, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-    RAW_GATE
     if (any(id.xy >= size)) return;
     float4 water = water_in[id.xy];
     float water_depth = water_depth_in[id.xy];
@@ -415,6 +416,7 @@ mod tests {
             owners: None,
             grid: size,
             roughness_bias,
+            gate: None,
         };
         let targets = Targets {
             specular: &specular,

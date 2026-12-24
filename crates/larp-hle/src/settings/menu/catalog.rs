@@ -411,8 +411,8 @@ options! {
         "ray_reconstruction" => row("Ray Reconstruction",
             "Uses DLSS to clean up noise in ray-traced reflections and shadows. Uses more VRAM."),
         "raw_reflections" => row("Raw reflections",
-            "Sharper, fuller reflections, especially on water. Costs some FPS. If they fail, most of that stays until a restart. Needs DLSS with Ray Reconstruction, and both stay on while raw reflections run.")
-            .when(|v| v("upscaler") == 1.0 && v("ray_reconstruction") > 0.0),
+            "Sharper, fuller reflections, especially on water. Costs a little FPS. Needs DLSS with Ray Reconstruction, and both stay on while raw reflections run. Takes effect at start.")
+            .when(|v| v("ray_reconstruction") > 0.0),
     }
     SMOOTHNESS("Smoothness and response") {
         "frame_generation" => row("Frame generation",
@@ -441,8 +441,6 @@ options! {
         "anisotropic_filtering" => row("16x anisotropic filtering",
             "Keeps roads, floors and walls sharp when seen at a low angle. Off uses the game's own, lower levels. Applies \
              after a restart, which prepares some shaders again."),
-        "full_reflections" => row("Full-detail reflections",
-            "Reflections in water and glass look sharper. Costs some FPS. Applies after a restart."),
         "draw_scale" => row("Draw distance",
             "How far away objects and grass keep their detail. Below 100%, the game also hides more small objects.")
             .slider(),
@@ -575,6 +573,11 @@ options! {
         "rt_dynamic_shadows" => row("Ray-traced moving shadows", "Uses ray tracing for shadows of moving objects."),
         "bvh_quality" => row("Ray-tracing detail",
             "Quality of the structures the game uses to trace rays through the scene."),
+        "rt_ultra" => row("RT Ultra reflections",
+            "Sharper ray-traced reflections. Crisp has less blur. Raw has no denoiser, for Ray Reconstruction. \
+             Full-res is heavy. Applies after a restart."),
+        "rt_ultra_shadows" => row("RT Ultra sun shadows",
+            "Brings distant sun shadows closer to what casts them. May show streaks on some surfaces."),
         "directional_screen_space_shadow_quality" => row("On-screen sun shadows",
             "Quality of sun shadows calculated from what is visible on screen."),
         "world_height_shadow_quality" => row("Terrain shadows",
@@ -1028,17 +1031,6 @@ mod tests {
                     value
                 });
                 assert_eq!(shown, (value > 0.0) == shown_when_on, "{key} with {parent} = {value}");
-            }
-        }
-        // Only DLSS has Ray Reconstruction, so other cards never see it.
-        for upscaler in [0.0, 1.0, 2.0, 3.0] {
-            for reconstruction in [0.0, 1.0] {
-                let shown = relevant("raw_reflections", &|key| match key {
-                    "upscaler" => upscaler,
-                    "ray_reconstruction" => reconstruction,
-                    _ => panic!("unexpected dependency {key}"),
-                });
-                assert_eq!(shown, upscaler == 1.0 && reconstruction == 1.0);
             }
         }
         for upscaler in [0.0, 1.0, 2.0, 3.0] {

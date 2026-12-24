@@ -11,7 +11,8 @@
 //! Resolution order for every import: an implementation in [`modules`],
 //! then the host if [`HostPolicy`] allows that DLL, then `Missing`.
 
-pub mod beer;
+pub mod rrtitle;
+pub mod rtultra;
 pub mod firstperson;
 mod host;
 pub mod mapmark;
@@ -21,6 +22,7 @@ pub mod native_actions;
 pub mod population;
 mod registry;
 pub mod rainrange;
+pub mod rt_ultra;
 pub mod runtime;
 pub mod settings;
 // Ported from larpcity/larp v1.3.0 (#3179): rescues the title's spatial audio setup when the

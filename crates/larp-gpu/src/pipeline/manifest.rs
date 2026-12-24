@@ -214,11 +214,6 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_SNAPSHOT_SCATTER",
     "LARP_RR_PREWARM_SR",
     "LARP_RR_FRESH_FRAMES",
-    // The raw forms are pipelines of their own, made beside the title's.
-    "LARP_RR_RAW",
-    "LARP_RR_IN_ORDER",
-    // Read by diagnostics builds only: values of the raw passes, no pipeline of the title's.
-    "LARP_RR_RAW_KEEP", "LARP_RR_RAW_SPECMV", "LARP_RR_RAW_WORDS", "LARP_RR_RAW_FAULT",
     "LARP_PREPARE_FORCE_PIPELINES",
     "LARP_PRELOAD",
     "LARP_KEEP_GRAPHICS_PIPELINES",
@@ -230,7 +225,7 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_ASYNC_CLOSE", "LARP_CBV_SCRATCH_REUSE", "LARP_SECONDARY_MIP_BIAS",
     // Changes pipelines, but so does the settings file: `Parts::aniso16` has the outcome.
     "LARP_ANISO_16",
-    // Three switches in a table of the title's (`apps/larp`, `gi_ultra`); no shader changes.
+    // An option of 0.9.1 and 0.9.2 that is not here: a launch that still sets it keeps its cache.
     "LARP_FULL_REFLECTIONS",
     "LARP_SHADOW_SLABS", "LARP_COPY_SLAB", "LARP_DEFER_LISTS", "LARP_ALLOCATOR_RESETS",
     // How many host lists take the same title recordings, in the same order.
@@ -323,6 +318,10 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_MOUSE_RAW_BATCH",
     "LARP_MOUSE_RAW_THREAD",
     "LARP_INPUT_SCRIPT",
+    "LARP_INPUT_LIVE",
+    "LARP_EVEN_FRAMES",
+    "LARP_EVEN_CARD",
+    "LARP_RT_PROBE_ATLAS_32",
     "LARP_CONTROLS",
     "LARP_PROMPTS",
     // The controller's sound, haptics and connection, and which prompt icons
@@ -397,6 +396,8 @@ const RUNTIME_ONLY: &[&str] = &[
     "LARP_GPU_DETILE",
     "LARP_DLSS_KEEP_SR",
     "LARP_RR_HOLD_FRAMES",
+    "LARP_RR_BIAS_GLOSS",
+    "LARP_RR_JITTER",
     "LARP_RR_SPECULAR_MOTION",
     "LARP_RR_HIT",
     "LARP_RR_CAMERA",
@@ -1405,8 +1406,6 @@ mod tests {
             "LARP_CAPTURE_FRAMES",
             "LARP_REPLAY_CAPTURE", "LARP_REPLAY_AFTER", "LARP_REPLAY_LIVE", "LARP_REPLAY_UNPACED",
             "LARP_TABLE_REPLAY_CAPTURE", "LARP_TABLE_REPLAY_AFTER",
-            "LARP_RR_RAW", "LARP_RR_IN_ORDER", "LARP_RR_HOLD_FRAMES", "LARP_RR_RAW_KEEP", "LARP_RR_RAW_SPECMV",
-            "LARP_RR_RAW_WORDS", "LARP_RR_RAW_FAULT",
             "LARP_RR_FRESH_FRAMES", "LARP_PSO_BIND_TRACE_US", "LARP_PSO_PREBIND", "LARP_PSO_FIRST_BIND_LOCK",
             "LARP_UW_MAP", "LARP_FRAME_RATE", "LARP_FRAME_PACING", "LARP_FRAME_CATCH_UP", "LARP_FLIP_REBASE", "LARP_PRESENT_GATE", "LARP_PRESENT_MAX_INFLIGHT",
             "LARP_SL_PRELOAD", "LARP_SWAPCHAIN_BUFFERS", "LARP_MEM_LOG", "LARP_LOG_FILE",

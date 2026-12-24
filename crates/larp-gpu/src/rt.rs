@@ -113,7 +113,7 @@ use crate::host::{HostList, host, transition};
 use crate::sparse::{Class, Span, Sparse};
 
 /// The pool's size, `LARP_RT_POSITIONS_MB` (MiB, 1 to 4095: a pool offset is a dword),
-/// default [`POOL_MB`]. The triangles alive are not known before a run counts them; the report
+/// default [`POOL_MB`], or [`LARGE_POOL_MB`] where [`ask_large_pool`] asked. The triangles alive are not known before a run counts them; the report
 /// says the pool's most used.
 fn pool_bytes() -> u64 {
     if off() {
@@ -123,13 +123,23 @@ fn pool_bytes() -> u64 {
         .ok()
         .and_then(|v| v.trim().parse::<u64>().ok())
         .filter(|&mb| (1..4096).contains(&mb))
-        .unwrap_or(POOL_MB);
+        .unwrap_or(if LARGE_POOL.load(Ordering::Relaxed) { LARGE_POOL_MB } else { POOL_MB });
     mb << 20
 }
 
 /// [`pool_bytes`] by default. Not measured: the triangles alive (a copy is 36 bytes a
 /// triangle). Host structures were 144.1 MB in one run and 229.4 MB in another.
 const POOL_MB: u64 = 512;
+/// With full-detail ray-tracing meshes (`bvh_quality` ultra+) [`POOL_MB`] can run out, and what
+/// does not fit goes missing from reflections. Reserved address space: a chunk takes memory
+/// once used. From larp-rt-ultra v2.0.0 (sov87, GPL-3.0-or-later).
+const LARGE_POOL_MB: u64 = 2048;
+static LARGE_POOL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Before the device is made: whether the positions' pool is reserved at [`LARGE_POOL_MB`].
+pub fn ask_large_pool(on: bool) {
+    LARGE_POOL.store(on, Ordering::Relaxed);
+}
 
 /// The pool's chunk where it is a reserved buffer ([`Sparse`]): its ranges are taken first fit
 /// ([`Runs`]), so what is in use lies low, and a chunk of several tiles is mapped in one go.
@@ -391,7 +401,7 @@ fn make_ready() -> Option<Ready> {
 /// pool is a reserved buffer ([`Sparse`], chunks of [`POOL_CHUNK`]): a run uses what its
 /// triangles need of it, and its offsets stay where they are. Where one cannot be made it is
 /// made whole.
-fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
+fn make_copies(device: &ID3D12Device, mut size: u64) -> Option<Copies> {
     let triangles = pass(device, "triangle positions", TRIANGLES, &TRIANGLES_ROOT)?;
     let copy = pass(device, "copies of positions", COPY, &COPY_ROOT)?;
     let instances = pass(device, "instances with their copies", INSTANCES, &INSTANCES_ROOT)?;
@@ -408,6 +418,9 @@ fn make_copies(device: &ID3D12Device, size: u64) -> Option<Copies> {
         }
         None => {
             crate::sparse::whole(Class::Positions);
+            if LARGE_POOL.load(Ordering::Relaxed) && std::env::var_os("LARP_RT_POSITIONS_MB").is_none() {
+                size = POOL_MB << 20;
+            }
             buffer(size, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, WHAT)?
         }
     };
@@ -11006,4 +11019,12 @@ mod cpu_overhaul_tests {
         }
         r
     }
+}
+
+/// Whether to compact rehydrated static bottom levels after their build (LMB `rt::own_compaction`).
+/// VODKA GAP: LMB reads `LARP_RT_OWN_COMPACTION` and the dedicated memory size. VODKA's compaction
+/// works differently, so this answers `true` so the raw reflection code does not stand down; it
+/// still has to be checked against VODKA's own compaction.
+pub(crate) fn own_compaction() -> bool {
+    true
 }

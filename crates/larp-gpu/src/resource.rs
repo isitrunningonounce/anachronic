@@ -1343,6 +1343,9 @@ pub(crate) struct HostTexture {
     /// layer records of its own on the texture at a submission brackets
     /// from it (`crate::barriers::bracket`).
     layouts: std::sync::Mutex<Layouts>,
+    /// The latest layout any list, submitted or still open, recorded for subresource 0
+    /// (`HostList::stated`): what `HostList::guide_layout_of_now` falls back to.
+    recorded_layout0: std::sync::atomic::AtomicU32,
     /// Its mips, array slices (one for a volume) and planes.
     shape: [u32; 3],
     /// The bytes the host gives it.
@@ -2268,6 +2271,7 @@ impl HostTexture {
         HOST_TEXTURES[1].fetch_add(bytes, Relaxed);
         HostTexture {
             layouts: std::sync::Mutex::new(Layouts { all: layout, each: Vec::new() }),
+            recorded_layout0: std::sync::atomic::AtomicU32::new(layout),
             shape: shape_of(&texture, &desc),
             texture,
             bytes,
@@ -2329,6 +2333,21 @@ impl HostTexture {
         layouts.state(self.shape, sub, layout);
     }
 
+    /// Whether the texture lies in the alias pool's heap (port from LMB, asked of the resource each time).
+    pub(crate) fn pooled(&self) -> bool {
+        crate::poolheap::pooled(&self.texture)
+    }
+
+    /// Notes the layout a title barrier recorded on any list leaves subresource 0 in (port from LMB).
+    pub(crate) fn note_recorded_layout0(&self, layout: u32) {
+        self.recorded_layout0.store(layout, std::sync::atomic::Ordering::Release);
+    }
+
+    /// The latest layout recorded for subresource 0 on any list, submitted or not (port from LMB).
+    pub(crate) fn recorded_layout0(&self) -> u32 {
+        self.recorded_layout0.load(std::sync::atomic::Ordering::Acquire)
+    }
+
     /// The layout of flattened subresource `subresource` after the lists
     /// submitted so far, or `None` if out of range for `self.shape`.
     pub(crate) fn layout_of(&self, subresource: u32) -> Option<u32> {
@@ -2348,16 +2367,6 @@ impl HostTexture {
     /// Its mips, array slices and planes.
     pub(crate) fn shape(&self) -> [u32; 3] {
         self.shape
-    }
-
-    #[cfg(test)]
-    pub(crate) fn new_for_test(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout: u32) -> HostTexture {
-        HostTexture::new(texture, layout, false, None)
-    }
-
-    /// A copy of the layer's own that always rests in `layout`.
-    pub(crate) fn resting(texture: windows::Win32::Graphics::Direct3D12::ID3D12Resource, layout: u32) -> HostTexture {
-        HostTexture::new(texture, layout, false, None)
     }
 
     /// The formats outside its family it was made castable to

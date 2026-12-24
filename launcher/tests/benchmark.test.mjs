@@ -126,6 +126,7 @@ test('PNG report uses its translated heading and finite chart coordinates for in
   const canvas = { getContext: () => ctx, toBlob: done => done({}) }
   const { renderReport, fpsAt } = load('pages/benchmark/report.ts', {
     Image: class { async decode() {} }, virageIcon: '',
+    BRAND: 'Anachronic', MARK_A: '', MARK_VI: '', MARK_SKY: [], MARK_VIEW: { x: 0, y: 0, width: 1410, height: 808 },
     Path2D: class { addPath() {} }, document: { createElement: () => canvas },
     getComputedStyle: () => ({ getPropertyValue: () => '' }),
   }, '({ renderReport, fpsAt })')
